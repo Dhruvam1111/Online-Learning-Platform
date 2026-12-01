@@ -442,4 +442,25 @@ public class LlmOrchestrationService {
         fallback.setMode("DETERMINISTIC_FALLBACK");
         return fallback;
     }
+
+    public String explainAdaptiveMistake(
+            String questionText,
+            String submittedAnswer,
+            String correctAnswer,
+            String videoId,
+            String lectureTitle) {
+        return "Review " + (lectureTitle != null ? lectureTitle : "the lecture material")
+                + " for the explanation of why '" + correctAnswer + "' is expected.";
+    }
+
+    public List<Map<String, Object>> suggestSubtopicTags(String questionText, List<String> availableSubtopics) {
+        return Collections.emptyList();
+    }
+
+    public Map<String, Object> generateAdaptiveQuestion(
+            List<String> targetSubtopics,
+            String courseTitle,
+            String difficulty) {
+        return Collections.emptyMap();
+    }
 }
