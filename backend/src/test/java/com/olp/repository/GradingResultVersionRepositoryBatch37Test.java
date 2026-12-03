@@ -2,22 +2,35 @@ package com.olp.repository;
 
 import com.olp.entity.GradingResultVersion;
 import org.junit.jupiter.api.Test;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class GradingResultVersionRepositoryBatch37Test {
+    private GradingResultVersionRepository repository(GradingResultVersionRepository delegate) {
+        return (GradingResultVersionRepository) Proxy.newProxyInstance(
+                GradingResultVersionRepository.class.getClassLoader(),
+                new Class<?>[]{GradingResultVersionRepository.class},
+                (proxy, method, args) -> method.isDefault()
+                        ? InvocationHandler.invokeDefault(proxy, method, args)
+                        : method.invoke(delegate, args)
+        );
+    }
     @Test void latestIsFirstOrderedVersion() {
-        GradingResultVersionRepository repo = mock(GradingResultVersionRepository.class, CALLS_REAL_METHODS);
+        GradingResultVersionRepository delegate = mock(GradingResultVersionRepository.class);
+        GradingResultVersionRepository repo = repository(delegate);
         GradingResultVersion latest = mock(GradingResultVersion.class);
         GradingResultVersion older = mock(GradingResultVersion.class);
-        doReturn(List.of(latest, older)).when(repo).findTopByAnswerId(9);
+        when(delegate.findTopByAnswerId(9)).thenReturn(List.of(latest, older));
         assertSame(latest, repo.findLatestByAnswerId(9).orElseThrow());
-        verify(repo).findTopByAnswerId(9);
+        verify(delegate).findTopByAnswerId(9);
     }
     @Test void emptyVersionsReturnEmpty() {
-        GradingResultVersionRepository repo = mock(GradingResultVersionRepository.class, CALLS_REAL_METHODS);
-        doReturn(List.of()).when(repo).findTopByAnswerId(9);
+        GradingResultVersionRepository delegate = mock(GradingResultVersionRepository.class);
+        GradingResultVersionRepository repo = repository(delegate);
+        when(delegate.findTopByAnswerId(9)).thenReturn(List.of());
         assertTrue(repo.findLatestByAnswerId(9).isEmpty());
     }
 }

@@ -27,7 +27,7 @@ class AdminServiceBatch181Test {
     @Test void rejectionInvalidatesCache(){User u=setup("instructor","pending");assertEquals("rejected",service.rejectInstructor(81).getAccountStatus());verify(cache).invalidate(81);verify(users).save(u);}
     @Test void suspensionInvalidatesCache(){User u=setup("student","active");assertEquals("suspended",service.suspendUser(81).getAccountStatus());verify(cache).invalidate(81);verify(users).save(u);}
     @Test void activationInvalidatesCache(){User u=setup("student","suspended");assertEquals("active",service.activateUser(81).getAccountStatus());verify(cache).invalidate(81);verify(users).save(u);}
-    @Test void deletionInvalidatesCacheAndRecordsAudit(){User u=setup("student","active");service.deleteUser(81);verify(users).delete(u);verify(cache).invalidate(81);verify(audit).recordLog("USER_DELETED","USER","81","Test user","Deleted user: Test user (user@example.test, role: student)","active","DELETED");}
+    @Test void deletionInvalidatesCacheAndRecordsAudit(){User u=setup("student","active");service.deleteUser(81);verify(users).save(u);verify(cache).invalidate(81);verify(audit).recordLog("USER_DELETED","USER","81","Test user","Soft-deleted and anonymized user: Test user (user@example.test, role: student)","active","deleted");}
     @Test void archiveRecordsStatusTransition(){Course c=new Course();c.setId(82);c.setTitle("Networks");c.setStatus(CourseStatus.PUBLISHED);when(courses.findById(82)).thenReturn(Optional.of(c));when(courses.save(c)).thenReturn(c);assertEquals("archived",service.archiveCourse(82).getStatus());verify(audit).recordLog("COURSE_ARCHIVED","COURSE","82","Networks","Archived course (data and enrollments retained)","PUBLISHED","ARCHIVED");}
 
 }

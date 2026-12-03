@@ -49,7 +49,7 @@ class StudentLearningServiceBatch77Test {
     @Test void searchQueryMapsDatabaseColumnsAndTrimsKeyword() throws Exception {
         java.sql.ResultSet rs = mock(java.sql.ResultSet.class);
         when(rs.getLong("lecture_id")).thenReturn(2L); when(rs.getString("lecture_title")).thenReturn("Java");
-        when(rs.getString("video_url")).thenReturn("video"); when(rs.getInt("order_index")).thenReturn(1);
+        when(rs.getString("youtube_url")).thenReturn("video"); when(rs.getInt("order_index")).thenReturn(1);
         when(rs.getLong("course_id")).thenReturn(4L); when(rs.getString("course_title")).thenReturn("Course");
         when(enrollment.isStudentEnrolled(3,4)).thenReturn(true);
         when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<LectureSearchResult>>any(), eq(4),eq("%Java%")))

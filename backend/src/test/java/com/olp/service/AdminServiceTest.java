@@ -415,11 +415,11 @@ ReflectionTestUtils.setField(adminService, "reviewRepository", reviewRepository)
     @Test
     void testDeleteUser_Success() {
         when(userRepository.findById(1)).thenReturn(Optional.of(sampleStudent));
-        doNothing().when(userRepository).delete(sampleStudent);
+        when(userRepository.save(sampleStudent)).thenReturn(sampleStudent);
 
         adminService.deleteUser(1);
 
-        verify(userRepository, times(1)).delete(sampleStudent);
+        verify(userRepository, times(1)).save(sampleStudent);
     }
 
     @Test

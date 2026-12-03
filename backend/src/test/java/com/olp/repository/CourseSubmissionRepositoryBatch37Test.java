@@ -2,30 +2,41 @@ package com.olp.repository;
 
 import com.olp.entity.CourseSubmission;
 import org.junit.jupiter.api.Test;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class CourseSubmissionRepositoryBatch37Test {
-    private CourseSubmissionRepository repository() {
-        return mock(CourseSubmissionRepository.class, CALLS_REAL_METHODS);
+    private CourseSubmissionRepository repository(CourseSubmissionRepository delegate) {
+        return (CourseSubmissionRepository) Proxy.newProxyInstance(
+                CourseSubmissionRepository.class.getClassLoader(),
+                new Class<?>[]{CourseSubmissionRepository.class},
+                (proxy, method, args) -> method.isDefault()
+                        ? InvocationHandler.invokeDefault(proxy, method, args)
+                        : method.invoke(delegate, args)
+        );
     }
     @Test void returnsFirstOrderedSubmission() {
-        CourseSubmissionRepository repo = repository();
+        CourseSubmissionRepository delegate = mock(CourseSubmissionRepository.class);
+        CourseSubmissionRepository repo = repository(delegate);
         CourseSubmission latest = mock(CourseSubmission.class);
         CourseSubmission older = mock(CourseSubmission.class);
-        doReturn(List.of(latest, older)).when(repo).findByCourseIdOrderBySubmittedAtDesc(7);
+        when(delegate.findByCourseIdOrderBySubmittedAtDesc(7)).thenReturn(List.of(latest, older));
         assertSame(latest, repo.findLatestByCourseId(7).orElseThrow());
-        verify(repo).findByCourseIdOrderBySubmittedAtDesc(7);
+        verify(delegate).findByCourseIdOrderBySubmittedAtDesc(7);
     }
     @Test void emptyListReturnsEmpty() {
-        CourseSubmissionRepository repo = repository();
-        doReturn(List.of()).when(repo).findByCourseIdOrderBySubmittedAtDesc(7);
+        CourseSubmissionRepository delegate = mock(CourseSubmissionRepository.class);
+        CourseSubmissionRepository repo = repository(delegate);
+        when(delegate.findByCourseIdOrderBySubmittedAtDesc(7)).thenReturn(List.of());
         assertTrue(repo.findLatestByCourseId(7).isEmpty());
     }
     @Test void nullListReturnsEmpty() {
-        CourseSubmissionRepository repo = repository();
-        doReturn(null).when(repo).findByCourseIdOrderBySubmittedAtDesc(7);
+        CourseSubmissionRepository delegate = mock(CourseSubmissionRepository.class);
+        CourseSubmissionRepository repo = repository(delegate);
+        when(delegate.findByCourseIdOrderBySubmittedAtDesc(7)).thenReturn(null);
         assertTrue(repo.findLatestByCourseId(7).isEmpty());
     }
 }
