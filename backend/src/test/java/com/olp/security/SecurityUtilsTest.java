@@ -113,4 +113,127 @@ class SecurityUtilsTest {
         assertFalse(SecurityUtils.isCourseOwnerOrCoInstructorOrAdmin(null, owner, courseInstructorRepository));
         assertFalse(SecurityUtils.isCourseOwnerOrCoInstructorOrAdmin(course, null, courseInstructorRepository));
     }
+
+    @Test
+        void resolveUser_ThrowsWhenRepositoryIsNull() {
+        Authentication auth =
+                new UsernamePasswordAuthenticationToken(
+                        "student@olp.com", null);
+
+        InvalidCredentialsException exception =
+                assertThrows(
+                        InvalidCredentialsException.class,
+                        () -> SecurityUtils.resolveUser(auth, null)
+                );
+
+        assertEquals(
+                "User repository unavailable",
+                exception.getMessage()
+        );
+        }
+
+        @Test
+        void resolveUserByName_ThrowsWhenRepositoryIsNull() {
+        Authentication auth =
+                new UsernamePasswordAuthenticationToken(
+                        "student@olp.com", null);
+
+        InvalidCredentialsException exception =
+                assertThrows(
+                        InvalidCredentialsException.class,
+                        () -> SecurityUtils.resolveUserByName(auth, null)
+                );
+
+        assertEquals(
+                "User repository unavailable",
+                exception.getMessage()
+        );
+        }
+
+        @Test
+        void isCourseOwner_ReturnsFalseWhenUserIdIsNull() {
+        User owner = new User(
+                "Owner", "owner@olp.com",
+                "hash", "instructor", "active"
+        );
+        owner.setId(1);
+
+        User user = new User(
+                "User", "user@olp.com",
+                "hash", "instructor", "active"
+        );
+        user.setId(null);
+
+        Course course = new Course(
+                owner, "Course", "Description",
+                CourseStatus.PUBLISHED
+        );
+        course.setId(50);
+
+        assertFalse(
+                SecurityUtils.isCourseOwnerOrCoInstructorOrAdmin(
+                        course, user, courseInstructorRepository
+                )
+        );
+
+        verifyNoInteractions(courseInstructorRepository);
+        }
+
+        @Test
+        void isCourseOwner_HandlesCourseWithoutInstructor() {
+        User user = new User(
+                "User", "user@olp.com",
+                "hash", "instructor", "active"
+        );
+        user.setId(2);
+
+        Course course = new Course(
+                user, "Course", "Description",
+                CourseStatus.PUBLISHED
+        );
+        course.setId(50);
+        course.setInstructor(null);
+
+        when(courseInstructorRepository
+                .existsByCourseIdAndInstructorId(50, 2))
+                .thenReturn(false);
+
+        assertFalse(
+                SecurityUtils.isCourseOwnerOrCoInstructorOrAdmin(
+                        course, user, courseInstructorRepository
+                )
+        );
+
+        verify(courseInstructorRepository)
+                .existsByCourseIdAndInstructorId(50, 2);
+        }
+
+        @Test
+        void isCourseOwner_ReturnsFalseWhenCourseIdIsNull() {
+        User owner = new User(
+                "Owner", "owner@olp.com",
+                "hash", "instructor", "active"
+        );
+        owner.setId(1);
+
+        User user = new User(
+                "User", "user@olp.com",
+                "hash", "instructor", "active"
+        );
+        user.setId(2);
+
+        Course course = new Course(
+                owner, "Course", "Description",
+                CourseStatus.PUBLISHED
+        );
+        course.setId(null);
+
+        assertFalse(
+                SecurityUtils.isCourseOwnerOrCoInstructorOrAdmin(
+                        course, user, courseInstructorRepository
+                )
+        );
+
+        verifyNoInteractions(courseInstructorRepository);
+        }
 }

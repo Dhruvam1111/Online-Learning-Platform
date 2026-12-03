@@ -2,161 +2,149 @@ package com.olp.service;
 
 import com.olp.dto.InvoiceResponse;
 import com.olp.entity.Course;
-import com.olp.entity.CourseStatus;
 import com.olp.entity.Payment;
 import com.olp.entity.User;
 import com.olp.exception.ResourceNotFoundException;
 import com.olp.repository.PaymentRepository;
-import org.springframework.security.access.AccessDeniedException;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/**
- * Unit tests for InvoiceService based on User Stories:
- * - US-PG12: Transaction documentation and GST-compliant tax invoice generation
- * - Tax breakdown: Taxable base calculation, CGST 9% and SGST 9% (18% total GST)
- */
-@ExtendWith(MockitoExtension.class)
 class InvoiceServiceTest {
-
-    @Mock
-    private PaymentRepository paymentRepository;
-
-    @InjectMocks
-    private InvoiceService invoiceService;
-
-    private User student;
-    private User instructor;
+    private PaymentRepository repository;
+    private InvoiceService service;
+    private User student, instructor, admin, stranger;
     private Course course;
     private Payment payment;
 
+    private User user(int id, String role, String name) {
+        User u = new User(name, "user" + id + "@example.com", "hash", role, "active");
+        u.setId(id);
+        return u;
+    }
+
     @BeforeEach
     void setUp() {
-        student = new User("Alice Student", "alice@student.com", "hash", "student", "active");
-        student.setId(101);
+        repository = mock(PaymentRepository.class);
+        service = new InvoiceService(repository);
+        student = user(1, "student", "Student <One>");
+        instructor = user(2, "instructor", "Teacher");
+        admin = user(3, "admin", "Admin");
+        stranger = user(4, "student", "Other");
+        course = new Course(instructor, "Java & Spring", "Description");
+        course.setId(10);
+        payment = new Payment("ORDER-1", student, course, new BigDecimal("118.00"), "INR");
+        payment.setId(7);
+        payment.setInvoiceNumber("INV-1");
+        payment.setPaymentId("PAY-1");
+        payment.setPaymentMethod("UPI");
+        payment.setWalletAmountUsed(BigDecimal.ZERO);
+        payment.setCreatedAt(LocalDateTime.of(2026, 1, 1, 12, 0));
+    }
 
-        instructor = new User("Dr. Sarah Chen", "sarah@instructor.com", "hash", "instructor", "active");
-        instructor.setId(201);
-
-        course = new Course(instructor, "Enterprise Spring Cloud", "Microservices architecture", CourseStatus.PUBLISHED);
-        course.setId(7);
-
-        // Course price ₹1180.00 -> Base ₹1000.00, 18% GST = ₹180.00 (CGST ₹90.00 + SGST ₹90.00)
-        payment = new Payment("OLP-INV-100", student, course, new BigDecimal("1180.00"), "INR");
-        payment.setId(55);
-        payment.setPaymentId("pay_live_77777");
-        payment.setInvoiceNumber("INV-202611-ABCDEF");
-        payment.setPaymentMethod("UPI - GPay");
-        payment.setStatus("success");
-        payment.setCreatedAt(java.time.LocalDateTime.now());
+    private void found() {
+        when(repository.findByOrderId("ORDER-1")).thenReturn(Optional.of(payment));
     }
 
     @Test
-    @DisplayName("US-PG12: getInvoiceData correctly computes 18% GST and taxable base amount")
-    void testGetInvoiceData_Success_CalculatesTaxBreakdown() {
-        when(paymentRepository.findByOrderId("OLP-INV-100")).thenReturn(Optional.of(payment));
-
-        InvoiceResponse invoice = invoiceService.getInvoiceData(student, "OLP-INV-100");
-
-        assertNotNull(invoice);
-        assertEquals("INV-202611-ABCDEF", invoice.getInvoiceNumber());
-        assertEquals("OLP-INV-100", invoice.getOrderId());
-        assertEquals("pay_live_77777", invoice.getPaymentId());
-        assertEquals(new BigDecimal("1180.00"), invoice.getTotalAmount());
-        assertEquals(new BigDecimal("1000.00"), invoice.getBaseAmount());
-        assertEquals(new BigDecimal("180.00"), invoice.getGstAmount());
-        assertEquals("999293", invoice.getHsnCode());
-        assertEquals("24AAACF1234F1Z5", invoice.getGstin());
-        assertEquals("Alice Student", invoice.getStudentName());
-        assertEquals("Dr. Sarah Chen", invoice.getInstructorName());
+    void ownerCanReadInvoiceAndTaxIsCorrect() {
+        found();
+        InvoiceResponse result = service.getInvoiceData(student, " ORDER-1 ");
+        assertEquals("INV-1", result.getInvoiceNumber());
+        assertEquals("PAY-1", result.getPaymentId());
+        assertEquals("Teacher", result.getInstructorName());
+        assertEquals(new BigDecimal("100.00"), result.getBaseAmount());
+        assertEquals(new BigDecimal("18.00"), result.getGstAmount());
+        assertEquals(new BigDecimal("118.00"), result.getTotalAmount());
     }
 
     @Test
-    @DisplayName("US-PG12: generateInvoiceHtml outputs complete styled HTML receipt with tax breakdown")
-    void testGenerateInvoiceHtml_ContainsGstDetailsAndStudentInfo() {
-        when(paymentRepository.findByOrderId("OLP-INV-100")).thenReturn(Optional.of(payment));
-
-        String html = invoiceService.generateInvoiceHtml(student, "OLP-INV-100");
-
-        assertNotNull(html);
-        assertTrue(html.contains("<!DOCTYPE html>"));
-        assertTrue(html.contains("Tax Invoice"));
-        assertTrue(html.contains("INV-202611-ABCDEF"));
-        assertTrue(html.contains("24AAACF1234F1Z5")); // GSTIN
-        assertTrue(html.contains("999293")); // HSN Code
-        assertTrue(html.contains("Alice Student"));
-        assertTrue(html.contains("Dr. Sarah Chen"));
-        assertTrue(html.contains("CGST:"));
-        assertTrue(html.contains("SGST:"));
-        assertTrue(html.contains("₹1180.00"));
-        assertTrue(html.contains("downloadReceiptFile"));
+    void adminCanFindCaseInsensitiveOrder() {
+        when(repository.findByOrderIdIgnoreCase("order-1")).thenReturn(Optional.of(payment));
+        assertEquals("ORDER-1", service.getInvoiceData(admin, "order-1").getOrderId());
     }
 
     @Test
-    @DisplayName("US-PG12: Non-existent order reference throws ResourceNotFoundException")
-    void testGetInvoiceData_NotFound_ThrowsException() {
-        when(paymentRepository.findByOrderId("UNKNOWN")).thenReturn(Optional.empty());
-
-        assertThrows(ResourceNotFoundException.class, () -> invoiceService.getInvoiceData(student, "UNKNOWN"));
+    void instructorCanFindInvoiceNumber() {
+        when(repository.findByInvoiceNumber("INV-1")).thenReturn(Optional.of(payment));
+        assertEquals("INV-1", service.getInvoiceData(instructor, "INV-1").getInvoiceNumber());
     }
 
     @Test
-    @DisplayName("US-PG12: Null requester attempting to view invoice throws AccessDeniedException")
-    void testGetInvoiceData_NullRequester_ThrowsAccessDeniedException() {
-        when(paymentRepository.findByOrderId("OLP-INV-100")).thenReturn(Optional.of(payment));
-
-        assertThrows(AccessDeniedException.class, () -> invoiceService.getInvoiceData(null, "OLP-INV-100"));
+    void ownerCanFindPaymentId() {
+        when(repository.findByPaymentId("PAY-1")).thenReturn(Optional.of(payment));
+        assertEquals("PAY-1", service.getInvoiceData(student, "PAY-1").getPaymentId());
     }
 
     @Test
-    @DisplayName("US-PG12: Unauthorized student attempting to view another student's invoice throws AccessDeniedException")
-    void testGetInvoiceData_UnauthorizedStudent_ThrowsAccessDeniedException() {
-        User otherStudent = new User("Bob Hacker", "bob@example.com", "hash", "student", "active");
-        otherStudent.setId(999);
-
-        when(paymentRepository.findByOrderId("OLP-INV-100")).thenReturn(Optional.of(payment));
-
-        assertThrows(AccessDeniedException.class, () -> invoiceService.getInvoiceData(otherStudent, "OLP-INV-100"));
+    void missingAndNullIdentifiersAreRejected() {
+        assertThrows(ResourceNotFoundException.class, () -> service.getInvoiceData(student, "unknown"));
+        assertThrows(ResourceNotFoundException.class, () -> service.getInvoiceData(student, null));
+        verify(repository).findByOrderId("");
     }
 
     @Test
-    @DisplayName("US-PG12: Course instructor can view invoice for their course purchase")
-    void testGetInvoiceData_CourseInstructor_Allowed() {
-        when(paymentRepository.findByOrderId("OLP-INV-100")).thenReturn(Optional.of(payment));
-
-        InvoiceResponse response = invoiceService.getInvoiceData(instructor, "OLP-INV-100");
-
-        assertNotNull(response);
-        assertEquals("INV-202611-ABCDEF", response.getInvoiceNumber());
+    void missingAuthenticationAndUnrelatedUserAreRejected() {
+        found();
+        assertThrows(AccessDeniedException.class, () -> service.getInvoiceData(null, "ORDER-1"));
+        assertThrows(AccessDeniedException.class, () -> service.getInvoiceData(stranger, "ORDER-1"));
     }
 
     @Test
-    @DisplayName("US-PG12: ₹500 purchase using ₹200 wallet credit produces a ₹500 invoice total")
-    void testInvoice_WithWalletPayment_ProducesFullCourseValueInvoice() {
-        Payment walletPayment = new Payment("OLP-WAL-INV", student, course, new BigDecimal("300.00"), "INR");
-        walletPayment.setWalletAmountUsed(new BigDecimal("200.00")); // Total 500
-        walletPayment.setInvoiceNumber("INV-202611-WALLET500");
-        walletPayment.setStatus("success");
+    void orphanedPaymentIsNotAccessibleToStranger() {
+        found();
+        payment.setStudent(null);
+        payment.setCourse(null);
+        assertThrows(AccessDeniedException.class, () -> service.getInvoiceData(stranger, "ORDER-1"));
+    }
 
-        when(paymentRepository.findByOrderId("OLP-WAL-INV")).thenReturn(Optional.of(walletPayment));
+    @Test
+    void invoiceDefaultsAreUsedWhenFieldsAreMissing() {
+        found();
+        payment.setInvoiceNumber(null);
+        payment.setPaymentId(null);
+        payment.setWalletAmountUsed(null);
+        course.setInstructor(null);
+        InvoiceResponse result = service.getInvoiceData(student, "ORDER-1");
+        assertEquals("INV-2026-7", result.getInvoiceNumber());
+        assertEquals("PENDING", result.getPaymentId());
+        assertEquals("Platform Instructor", result.getInstructorName());
+        assertEquals(new BigDecimal("118.00"), result.getTotalAmount());
+    }
 
-        InvoiceResponse response = invoiceService.getInvoiceData(student, "OLP-WAL-INV");
+    @Test
+    void taxPolicyAndWalletAmountAreApplied() {
+        found();
+        PaymentPolicyService policies = mock(PaymentPolicyService.class);
+        Map<String, Object> policy = Map.of("taxRate", new BigDecimal("0.20"));
+        when(policies.forOrder("ORDER-1")).thenReturn(policy);
+        when(policies.value(policy, "taxRate")).thenReturn(new BigDecimal("0.20"));
+        ReflectionTestUtils.setField(service, "policies", policies);
+        payment.setWalletAmountUsed(new BigDecimal("2.00"));
+        InvoiceResponse result = service.getInvoiceData(student, "ORDER-1");
+        assertEquals(new BigDecimal("120.00"), result.getTotalAmount());
+        assertEquals(new BigDecimal("100.00"), result.getBaseAmount());
+        assertEquals(new BigDecimal("20.00"), result.getGstAmount());
+    }
 
-        assertNotNull(response);
-        assertEquals(new BigDecimal("500.00"), response.getTotalAmount());
-        assertEquals(new BigDecimal("423.73"), response.getBaseAmount()); // 500 / 1.18 = 423.73
-        assertEquals(new BigDecimal("76.27"), response.getGstAmount()); // 500 - 423.73 = 76.27
+    @Test
+    void printableInvoiceEscapesHtmlAndHandlesNullMethod() {
+        found();
+        payment.setPaymentMethod(null);
+        String html = service.generateInvoiceHtml(student, "ORDER-1");
+        assertTrue(html.contains("INV-1"));
+        assertTrue(html.contains("Student &lt;One&gt;"));
+        assertTrue(html.contains("Java &amp; Spring"));
+        assertTrue(html.contains("118.00"));
+        assertFalse(html.contains("Student <One>"));
     }
 }

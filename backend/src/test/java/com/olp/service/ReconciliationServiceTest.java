@@ -1,245 +1,132 @@
 package com.olp.service;
 
 import com.olp.dto.ReconciliationReportResponse;
-import com.olp.entity.Course;
-import com.olp.entity.CourseStatus;
-import com.olp.entity.Payment;
-import com.olp.entity.Refund;
-import com.olp.entity.User;
-import com.olp.repository.InstructorEarningRepository;
-import com.olp.repository.PaymentRepository;
-import com.olp.repository.RefundRepository;
+import com.olp.entity.*;
+import com.olp.repository.*;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.util.ReflectionTestUtils;
-
 import java.math.BigDecimal;
-import java.util.List;
-import java.util.Map;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/**
- * Unit tests for ReconciliationService based on User Stories:
- * - US-PG12 & FR-A23: Financial ledger audit and payment gateway reconciliation report
- * - Calculation of gross volume, 80/20 royalty liability, discounts, and discrepancy flags
- */
-@ExtendWith(MockitoExtension.class)
 class ReconciliationServiceTest {
-
-    @Mock private PaymentRepository paymentRepository;
-    @Mock private RefundRepository refundRepository;
-    @Mock private InstructorEarningRepository earningRepository;
-    @Mock private PaymentAuditService audit;
-    @Mock private PaymentGateway gateway;
-
+    private PaymentRepository payments;
+    private RefundRepository refunds;
+    private PaymentAuditService audit;
     private ReconciliationService service;
-    private ReconciliationService reconciliationService;
     private User admin;
-    private User student;
-    private Course course;
 
-    @BeforeEach
-    void setUp() {
-        service = new ReconciliationService(paymentRepository, refundRepository, earningRepository);
-        ReflectionTestUtils.setField(service, "audit", audit);
-        ReflectionTestUtils.setField(service, "gateway", gateway);
-        reconciliationService = new ReconciliationService(paymentRepository, refundRepository, earningRepository);
-
-        admin = new User("Admin", "admin@olp.test", "hash", "admin");
-        admin.setId(1);
-        student = new User("Sam", "sam@olp.test", "hash", "student");
-        student.setId(2);
-        course = new Course(admin, "Systems", "Desc", CourseStatus.PUBLISHED);
-        course.setId(10);
+    @BeforeEach void setup() {
+        payments = mock(PaymentRepository.class);
+        refunds = mock(RefundRepository.class);
+        audit = mock(PaymentAuditService.class);
+        service = new ReconciliationService(payments, refunds, mock(InstructorEarningRepository.class));
+        admin = new User(); admin.setRole("admin");
     }
-
-    private Payment payment(String orderId, String payId, String status, String refundStatus,
-                            String amount, String fee, String earning, String discount, String wallet, Integer risk) {
-        Payment p = new Payment(orderId, student, course, new BigDecimal(amount), "INR");
-        p.setPaymentId(payId);
-        p.setStatus(status);
-        p.setRefundStatus(refundStatus);
-        p.setPlatformFee(fee != null ? new BigDecimal(fee) : null);
-        p.setInstructorEarning(earning != null ? new BigDecimal(earning) : null);
-        p.setDiscountAmount(discount != null ? new BigDecimal(discount) : null);
-        p.setWalletAmountUsed(wallet != null ? new BigDecimal(wallet) : null);
-        p.setRiskScore(risk);
-        return p;
+    private static BigDecimal money(String v) { return new BigDecimal(v); }
+    private Payment payment(String id, String status) {
+        Payment p = new Payment(); p.setOrderId(id); p.setStatus(status);
+        p.setAmount(money("100")); p.setPaymentId("pay_" + id); return p;
     }
-
-    @Test
-    void generateReconciliationReport_rejectsNonAdminAndProducesBalancedReportWhenRecordsMatch() {
+    private void data(List<Payment> p, List<Refund> r) {
+        when(payments.findAll()).thenReturn(p); when(refunds.findAll()).thenReturn(r);
+    }
+    private void equalMoney(String expected, BigDecimal actual) {
+        assertEquals(0, money(expected).compareTo(actual));
+    }
+    @Test void rejectsUnauthorizedUsers() {
+        User student = new User(); student.setRole("student");
         assertThrows(AccessDeniedException.class, () -> service.generateReconciliationReport(null));
         assertThrows(AccessDeniedException.class, () -> service.generateReconciliationReport(student));
-
-        Payment ok = payment("ORD-1", "pay_1", "success", "none", "800.00", "160.00", "640.00", "50.00", "200.00", 59);
-        Payment failed = payment("ORD-2", null, "failed", "none", "500.00", null, null, null, null, null);
-        Payment refundedPay = payment("ORD-3", "pay_3", "success", "refunded", "500.00", "100.00", "400.00", null, "0.00", null);
-        Refund processedRefund = new Refund(refundedPay, "rfnd_3", new BigDecimal("250.00"), "processed", "requested");
-        Refund pendingRefund = new Refund(refundedPay, "rfnd_pending", new BigDecimal("50.00"), "pending", "wait");
-
-        when(paymentRepository.findAll()).thenReturn(List.of(ok, failed, refundedPay));
-        when(refundRepository.findAll()).thenReturn(List.of(processedRefund, pendingRefund));
-        when(audit.list("order.settlement")).thenReturn(List.of(
-                Map.of("orderId", "ORD-1", "providerCurrency", "INR", "providerAmount", "800.00")
-        ));
-        when(audit.list("gateway.reversal")).thenReturn(List.of());
-        when(gateway.captureReports()).thenReturn(List.of(
-                Map.of("orderId", "ORD-1", "amount", "800.00", "currency", "INR", "providerCurrency", "INR", "providerAmount", "800.00"),
-                Map.of("orderId", "ORD-3", "amount", "500.00", "currency", "INR")
-        ));
-        when(gateway.refundReports()).thenReturn(List.of(
-                Map.of("refundId", "rfnd_3", "orderId", "ORD-3", "amount", "250.00")
-        ));
-
-        ReconciliationReportResponse report = service.generateReconciliationReport(admin);
-        assertEquals("BALANCED", report.getStatus());
-        assertEquals(0, report.getUnresolvedDiscrepancies());
-        assertEquals(3L, report.getTotalOrdersCount());
-        assertEquals(2L, report.getSuccessfulOrdersCount());
-        assertEquals(1L, report.getFailedOrdersCount());
-        assertEquals(1L, report.getRefundedOrdersCount());
-        // ok: 800+200=1000, refundedPay: 500+0=500 -> gross 1500
-        assertEquals(new BigDecimal("1500.00"), report.getGrossCapturedVolume());
-        assertEquals(new BigDecimal("250.00"), report.getTotalRefundedAmount());
-        // fee: (160+100) - (250*100/500 = 50) = 210.00
-        assertEquals(new BigDecimal("210.00"), report.getNetPlatformRevenue());
-        // liability: (640+400) - (250-50 = 200) = 840.00
-        assertEquals(new BigDecimal("840.00"), report.getTotalInstructorLiabilities());
-        assertEquals(new BigDecimal("50.00"), report.getTotalDiscountsGranted());
-        assertEquals(new BigDecimal("200.00"), report.getTotalWalletCreditsUsed());
+        verifyNoInteractions(payments, refunds);
     }
-
-    @Test
-    void generateReconciliationReport_detectsAllDiscrepancyTypesAndWorksViaAuditFallbackWhenGatewayNull() {
-        ReflectionTestUtils.setField(service, "gateway", null);
-
-        Payment missingTokenHighRisk = payment("ORD-BAD", "  ", "success", "none", "100.00", null, null, null, null, 60);
-        Payment uncappedPay = payment("ORD-MISS", "pay_m", "success", "none", "300.00", "60.00", "240.00", null, null, 10);
-        Payment mismatchPay = payment("ORD-MIS", "pay_x", "failed", "none", "400.00", null, null, null, null, null);
-        Refund processedMissingGw = new Refund(uncappedPay, "rfnd_miss", new BigDecimal("100.00"), "processed", "dup");
-        Refund zeroAmountOrderRefund = new Refund(
-                payment("ORD-Z", "pay_z", "failed", "none", "0.00", null, null, null, "0.00", null),
-                "rfnd_z", new BigDecimal("50.00"), "processed", "zero");
-
-        when(paymentRepository.findAll()).thenReturn(List.of(missingTokenHighRisk, uncappedPay, mismatchPay));
-        when(refundRepository.findAll()).thenReturn(List.of(processedMissingGw, zeroAmountOrderRefund));
-        when(audit.list("order.settlement")).thenReturn(List.of(
-                Map.of("orderId", "ORD-BAD", "providerCurrency", "USD", "providerAmount", "1.20")
-        ));
-        when(audit.list("gateway.reversal")).thenReturn(List.of());
-        when(audit.list("gateway.capture")).thenReturn(List.of(
-                Map.of("orderId", "ORD-BAD", "amount", "100.00", "currency", "INR", "providerCurrency", "INR", "providerAmount", "100.00"),
-                Map.of("orderId", "ORD-ORPHAN", "amount", "50.00", "currency", "INR"),
-                Map.of("orderId", "ORD-MIS", "amount", "400.00", "currency", "INR")
-        ));
-        when(audit.list("gateway.refund")).thenReturn(List.of(
-                Map.of("refundId", "rfnd_orphan", "orderId", "ORD-99", "amount", "20.00"),
-                Map.of("refundId", "rfnd_z", "orderId", "ORD-WRONG", "amount", "50.00")
-        ));
-
-        ReconciliationReportResponse report = service.generateReconciliationReport(admin);
-        assertEquals("ATTENTION_REQUIRED", report.getStatus());
-        assertTrue(report.getUnresolvedDiscrepancies() >= 7);
-        List<String> details = report.getDiscrepancyDetails();
-        assertTrue(details.stream().anyMatch(d -> d.contains("without gateway payment ID token")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("high fraud risk score (60/100)")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Provider-currency capture mismatch: ORD-BAD")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Gateway capture has no internal order: ORD-ORPHAN")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Gateway capture amount/status/currency mismatch: ORD-MIS")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Missing simulated gateway capture: ORD-MISS")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Gateway refund has no processed internal refund: rfnd_orphan")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Gateway refund amount/order mismatch: rfnd_z")));
-        assertTrue(details.stream().anyMatch(d -> d.contains("Missing simulated gateway refund: rfnd_miss")));
+    @Test void emptyLedgerIsBalanced() {
+        data(List.of(), List.of());
+        var result = service.generateReconciliationReport(admin);
+        assertEquals("BALANCED", result.getStatus());
+        assertEquals(0, result.getTotalOrdersCount());
+        assertEquals(0, result.getUnresolvedDiscrepancies());
+        equalMoney("0", result.getGrossCapturedVolume());
+        assertNotNull(result.getGeneratedAt());
     }
-
-    @Test
-    @DisplayName("US-PG12 & FR-A23: Generates balanced reconciliation report when all transactions match")
-    void testGenerateReconciliationReport_BalancedReport_Success() {
-        // Payment 1: ₹1000 success (Platform ₹200, Instructor ₹800, Discount ₹50, Wallet ₹50)
-        Payment p1 = new Payment("OLP-ORD-1", student, course, new BigDecimal("1000.00"), "INR");
-        p1.setStatus("success");
-        p1.setPaymentId("pay_12345");
-        p1.setPlatformFee(new BigDecimal("200.00"));
-        p1.setInstructorEarning(new BigDecimal("800.00"));
-        p1.setDiscountAmount(new BigDecimal("50.00"));
-        p1.setWalletAmountUsed(new BigDecimal("50.00"));
-        p1.setRiskScore(15);
-
-        // Payment 2: ₹500 failed
-        Payment p2 = new Payment("OLP-ORD-2", student, course, new BigDecimal("500.00"), "INR");
-        p2.setStatus("failed");
-
-        when(paymentRepository.findAll()).thenReturn(List.of(p1, p2));
-        when(refundRepository.findAll()).thenReturn(List.of());
-
-        ReconciliationReportResponse report = reconciliationService.generateReconciliationReport(admin);
-
-        assertNotNull(report);
-        assertEquals(2, report.getTotalOrdersCount());
-        assertEquals(1, report.getSuccessfulOrdersCount());
-        assertEquals(1, report.getFailedOrdersCount());
-        assertEquals(0, report.getRefundedOrdersCount());
-        assertEquals(new BigDecimal("1050.00"), report.getGrossCapturedVolume());
-        assertEquals(new BigDecimal("200.00"), report.getNetPlatformRevenue());
-        assertEquals(new BigDecimal("800.00"), report.getTotalInstructorLiabilities());
-        assertEquals(new BigDecimal("50.00"), report.getTotalDiscountsGranted());
-        assertEquals(new BigDecimal("50.00"), report.getTotalWalletCreditsUsed());
-        assertEquals(0, report.getUnresolvedDiscrepancies());
-        assertEquals("BALANCED", report.getStatus());
+    @Test void aggregatesOrdersAndProcessedRefunds() {
+        Payment p = payment("a", "success");
+        p.setWalletAmountUsed(money("20")); p.setPlatformFee(money("24"));
+        p.setInstructorEarning(money("96")); p.setDiscountAmount(money("10"));
+        p.setRefundStatus("refunded");
+        Payment failed = payment("b", "failed");
+        Payment created = payment("c", "created");
+        data(List.of(p, failed, created), List.of(new Refund(p,"r1",money("60"),"processed","test"), new Refund(p,"r2",money("10"),"pending","test")));
+        var result = service.generateReconciliationReport(admin);
+        assertEquals(3, result.getTotalOrdersCount());
+        assertEquals(1, result.getSuccessfulOrdersCount());
+        assertEquals(1, result.getFailedOrdersCount());
+        assertEquals(1, result.getRefundedOrdersCount());
+        equalMoney("120", result.getGrossCapturedVolume());
+        equalMoney("60", result.getTotalRefundedAmount());
+        equalMoney("12", result.getNetPlatformRevenue());
+        equalMoney("48", result.getTotalInstructorLiabilities());
+        equalMoney("10", result.getTotalDiscountsGranted());
+        equalMoney("20", result.getTotalWalletCreditsUsed());
+        assertEquals("BALANCED", result.getStatus());
     }
-
-    @Test
-    @DisplayName("US-PG12 & FR-A23: Flags discrepancies on missing gateway tokens or high fraud risk scores")
-    void testGenerateReconciliationReport_FlagsDiscrepancies() {
-        // Payment without gateway token
-        Payment p1 = new Payment("OLP-NO-TOKEN", student, course, new BigDecimal("500.00"), "INR");
-        p1.setStatus("success");
-        p1.setPaymentId(null); // Missing token!
-        p1.setRiskScore(20);
-
-        // Payment with high risk score (85 >= 60)
-        Payment p2 = new Payment("OLP-HIGH-RISK", student, course, new BigDecimal("800.00"), "INR");
-        p2.setStatus("success");
-        p2.setPaymentId("pay_high_risk");
-        p2.setRiskScore(85);
-
-        when(paymentRepository.findAll()).thenReturn(List.of(p1, p2));
-        when(refundRepository.findAll()).thenReturn(List.of());
-
-        ReconciliationReportResponse report = reconciliationService.generateReconciliationReport(admin);
-
-        assertNotNull(report);
-        assertEquals(2, report.getUnresolvedDiscrepancies());
-        assertEquals("ATTENTION_REQUIRED", report.getStatus());
-        assertEquals(2, report.getDiscrepancyDetails().size());
-        assertTrue(report.getDiscrepancyDetails().get(0).contains("without gateway payment ID token"));
-        assertTrue(report.getDiscrepancyDetails().get(1).contains("high fraud risk score"));
+    @Test void flagsMissingTokenAndHighRiskAndHandlesNullFields() {
+        Payment p = payment("a", "success"); p.setPaymentId(null); p.setRiskScore(60);
+        p.setWalletAmountUsed(null); p.setPlatformFee(null); p.setInstructorEarning(null); p.setDiscountAmount(null);
+        Payment q = payment("b", "success"); q.setPaymentId(" "); q.setRiskScore(null);
+        data(List.of(p,q),List.of());
+        var result = service.generateReconciliationReport(admin);
+        assertEquals("ATTENTION_REQUIRED", result.getStatus());
+        assertEquals(3,result.getUnresolvedDiscrepancies());
+        assertTrue(result.getDiscrepancyDetails().stream().anyMatch(s -> s.contains("high fraud risk")));
+        equalMoney("200", result.getGrossCapturedVolume());
     }
-
-    @Test
-    @DisplayName("US-PG12 & FR-A23: Non-admin audit attempt throws 403 AccessDeniedException")
-    void testGenerateReconciliationReport_NonAdmin_ThrowsAccessDeniedException() {
-        assertThrows(AccessDeniedException.class,
-                () -> reconciliationService.generateReconciliationReport(student));
-        verify(paymentRepository, never()).findAll();
+    @Test void matchingJournalEntriesAreBalanced() {
+        ReflectionTestUtils.setField(service,"audit",audit);
+        Payment p = payment("a","success");
+        Refund r = new Refund(p,"r1",money("10"),"processed","test");
+        data(List.of(p),List.of(r));
+        when(audit.list("gateway.capture")).thenReturn(List.of(Map.of("orderId","a","amount","100","currency","INR","providerCurrency","INR","providerAmount","100")));
+        when(audit.list("order.settlement")).thenReturn(List.of(Map.of("orderId","a","providerCurrency","INR","providerAmount","100")));
+        when(audit.list("gateway.refund")).thenReturn(List.of(Map.of("refundId","r1","orderId","a","amount","10")));
+        var result = service.generateReconciliationReport(admin);
+        assertEquals("BALANCED",result.getStatus());
+        assertEquals(0,result.getUnresolvedDiscrepancies());
     }
-    @Test
-    void onlyProcessedRefundsCountAsReturnedFunds() {
-        Payment payment = new Payment("E2E-REFUNDS", student, course, new BigDecimal("500"), "INR");
-        when(paymentRepository.findAll()).thenReturn(List.of());
-        when(refundRepository.findAll()).thenReturn(List.of(
-                new Refund(payment, "processed", new BigDecimal("100"), "processed", "test"),
-                new Refund(payment, "pending", new BigDecimal("200"), "pending", "test"),
-                new Refund(payment, "failed", new BigDecimal("300"), "failed", "test")));
-        assertEquals(new BigDecimal("100"),
-                reconciliationService.generateReconciliationReport(admin).getTotalRefundedAmount());
+    @Test void journalDetectsMissingAndMismatchedTransactions() {
+        ReflectionTestUtils.setField(service,"audit",audit);
+        Payment p = payment("a","success"); Payment q=payment("b","success");
+        Refund r = new Refund(p,"r1",money("10"),"processed","test");
+        Refund missing = new Refund(q,"r2",money("5"),"processed","test");
+        data(List.of(p,q),List.of(r,missing));
+        when(audit.list("order.settlement")).thenReturn(List.of(Map.of("orderId","a","providerCurrency","INR","providerAmount","100")));
+        when(audit.list("gateway.capture")).thenReturn(List.of(Map.of("orderId","a","amount","90","currency","INR","providerCurrency","USD","providerAmount","100"),Map.of("orderId","unknown","amount","10","currency","INR")));
+        when(audit.list("gateway.refund")).thenReturn(List.of(Map.of("refundId","r1","orderId","a","amount","9"),Map.of("refundId","unknown","orderId","a","amount","1")));
+        var result = service.generateReconciliationReport(admin);
+        assertEquals("ATTENTION_REQUIRED",result.getStatus());
+        assertEquals(7,result.getUnresolvedDiscrepancies());
+        assertTrue(result.getDiscrepancyDetails().contains("Missing simulated gateway capture: b"));
+        assertTrue(result.getDiscrepancyDetails().contains("Missing simulated gateway refund: r2"));
+    }
+    @Test void configuredGatewayProvidesReports() {
+        PaymentGateway gateway=mock(PaymentGateway.class);
+        ReflectionTestUtils.setField(service,"audit",audit);
+        ReflectionTestUtils.setField(service,"gateway",gateway);
+        data(List.of(),List.of());
+        when(gateway.captureReports()).thenReturn(List.of());
+        when(gateway.refundReports()).thenReturn(List.of());
+        assertEquals("BALANCED",service.generateReconciliationReport(admin).getStatus());
+        verify(gateway).captureReports(); verify(gateway).refundReports();
+        verify(audit,never()).list("gateway.capture");
+    }
+    @Test void zeroValueRefundDoesNotDivideByZero() {
+        Payment p=payment("zero","success"); p.setAmount(BigDecimal.ZERO); p.setPlatformFee(null);
+        data(List.of(p),List.of(new Refund(p,"r",BigDecimal.ZERO,"processed","test")));
+        var result=service.generateReconciliationReport(admin);
+        equalMoney("0",result.getNetPlatformRevenue());
+        equalMoney("0",result.getTotalRefundedAmount());
     }
 }

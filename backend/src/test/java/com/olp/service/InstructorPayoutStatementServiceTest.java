@@ -1,293 +1,139 @@
 package com.olp.service;
 
-import com.olp.dto.PayoutStatementCorrectionRequest;
-import com.olp.dto.PayoutStatementGenerateRequest;
-import com.olp.dto.PayoutStatementResponse;
-import com.olp.entity.Course;
-import com.olp.entity.InstructorPayout;
-import com.olp.entity.InstructorPayoutAccount;
-import com.olp.entity.InstructorPayoutStatement;
-import com.olp.entity.Payment;
-import com.olp.entity.User;
+import com.olp.dto.*;
+import com.olp.entity.*;
+import com.olp.repository.*;
 import com.olp.exception.ResourceNotFoundException;
-import com.olp.repository.CourseRepository;
-import com.olp.repository.InstructorPayoutRepository;
-import com.olp.repository.InstructorPayoutStatementRepository;
-import com.olp.repository.PaymentRepository;
-import com.olp.repository.UserRepository;
-import com.olp.repository.WalletRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.*;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.authentication.TestingAuthenticationToken;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-
+import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
-@ExtendWith(MockitoExtension.class)
 class InstructorPayoutStatementServiceTest {
-
-    @Mock private InstructorPayoutStatementRepository statementRepository;
-    @Mock private CourseRepository courseRepository;
-    @Mock private PaymentRepository paymentRepository;
-    @Mock private InstructorPayoutRepository payoutRepository;
-    @Mock private UserRepository userRepository;
-    @Mock private WalletRepository lockRepository;
-    @Mock private PaymentPolicyService paymentPolicyService;
-    @Mock private FinancialGovernanceService governanceService;
-    @Mock private InstructorPayoutAccountService payoutAccountService;
-    @Mock private PaymentAuditService paymentAuditService;
-    @Mock private PayoutStatementPdfRenderer pdfRenderer;
-
-    private InstructorPayoutStatementService service;
-    private User instructor;
-    private User otherInstructor;
-    private User admin;
-    private User student;
-    private Course course;
-
-    @BeforeEach
-    void setUp() {
-        service = new InstructorPayoutStatementService(
-                statementRepository, courseRepository, paymentRepository, payoutRepository,
-                userRepository, lockRepository, paymentPolicyService, governanceService,
-                payoutAccountService, paymentAuditService, pdfRenderer
-        );
-        instructor = new User("Ada", "ada@olp.test", "hash", "instructor");
-        instructor.setId(7);
-        otherInstructor = new User("Grace", "grace@olp.test", "hash", "instructor");
-        otherInstructor.setId(8);
-        admin = new User("Admin", "admin@olp.test", "hash", "admin");
-        admin.setId(1);
-        student = new User("Student", "student@olp.test", "hash", "student");
-        student.setId(20);
-        course = new Course(instructor, "Distributed Systems", "Desc", (com.olp.entity.CourseStatus) null);
-        course.setId(55);
+    private final InstructorPayoutStatementRepository statements = mock(InstructorPayoutStatementRepository.class);
+    private final CourseRepository courses = mock(CourseRepository.class);
+    private final PaymentRepository payments = mock(PaymentRepository.class);
+    private final InstructorPayoutRepository payouts = mock(InstructorPayoutRepository.class);
+    private final UserRepository users = mock(UserRepository.class);
+    private final WalletRepository locks = mock(WalletRepository.class);
+    private final PaymentPolicyService policy = mock(PaymentPolicyService.class);
+    private final FinancialGovernanceService governance = mock(FinancialGovernanceService.class);
+    private final InstructorPayoutAccountService accounts = mock(InstructorPayoutAccountService.class);
+    private final PaymentAuditService audit = mock(PaymentAuditService.class);
+    private final PayoutStatementPdfRenderer pdf = mock(PayoutStatementPdfRenderer.class);
+    private final InstructorPayoutStatementService service = new InstructorPayoutStatementService(statements, courses, payments, payouts, users, locks, policy, governance, accounts, audit, pdf);
+    private final User instructor = user(7, "instructor");
+    private final User admin = user(8, "admin");
+    private static User user(int id, String role) {
+        User u = new User("Test", "u" + id + "@example.com", "hash", role, "active");
+        u.setId(id); return u;
     }
-
-    private void stubRates(String commission, String gst, String tds) {
-        when(paymentPolicyService.current()).thenReturn(Map.of("commissionRate", commission));
-        when(governanceService.commissionTaxRate()).thenReturn(new BigDecimal(gst));
-        when(governanceService.withholdingRate()).thenReturn(new BigDecimal(tds));
+    private static BigDecimal money(String s) { return new BigDecimal(s); }
+    @BeforeEach void setup() {
+        when(policy.current()).thenReturn(Map.of("commissionRate", money("0.20")));
+        when(governance.commissionTaxRate()).thenReturn(money("0.18"));
+        when(governance.withholdingRate()).thenReturn(money("0.10"));
+        when(statements.save(any(InstructorPayoutStatement.class))).thenAnswer(i -> {
+            InstructorPayoutStatement s = i.getArgument(0); if (s.getId() == null) s.setId(99); return s;
+        });
     }
-
-    @Test
-    void resolveUser_andGetRates_handlePrincipalEmailFallbackAndUnauthenticated() {
-        TestingAuthenticationToken unauth = new TestingAuthenticationToken("x", "y");
-        unauth.setAuthenticated(false);
+    private PayoutStatementGenerateRequest month(String month) {
+        PayoutStatementGenerateRequest r = new PayoutStatementGenerateRequest(); r.setMonth(month); return r;
+    }
+    private PayoutStatementGenerateRequest dates(String start, String end, String type) {
+        PayoutStatementGenerateRequest r = new PayoutStatementGenerateRequest(); r.setStartDate(start); r.setEndDate(end); r.setPeriodType(type); return r;
+    }
+    private InstructorPayoutStatement oldStatement() {
+        InstructorPayoutStatement s = new InstructorPayoutStatement(); s.setId(10); s.setInstructor(instructor);
+        s.setStatementSeriesKey("I7-20261101_20261130"); s.setStatementNumber("STMT-2026-11-I7-V1");
+        s.setVersionNumber(1); s.setIsLatest(true); s.setStatus("ISSUED"); s.setPeriodType("MONTHLY"); s.setPeriodLabel("2026-11");
+        s.setPeriodStart(LocalDateTime.parse("2026-11-01T00:00:00")); s.setPeriodEnd(LocalDateTime.parse("2026-11-30T23:59:59"));
+        s.setSha256Digest("digest"); return s;
+    }
+    @Test void resolvesAuthentication() {
         assertThrows(AccessDeniedException.class, () -> service.resolveUser(null));
-        assertThrows(AccessDeniedException.class, () -> service.resolveUser(unauth));
-
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken(instructor, null, List.of())));
-        when(userRepository.findByEmail("ada@olp.test")).thenReturn(Optional.of(instructor));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken("ada@olp.test", null, List.of())));
-        when(userRepository.findByEmail("none@olp.test")).thenReturn(Optional.empty());
-        assertThrows(AccessDeniedException.class,
-                () -> service.resolveUser(new UsernamePasswordAuthenticationToken("none@olp.test", null, List.of())));
-
-        stubRates("bad-rate", "0.18", "0.10");
-        Map<String, Object> rates = service.getCurrentAdminTaxRates();
-        assertEquals(new BigDecimal("0.20"), rates.get("commissionRate"));
-        assertEquals(new BigDecimal("0.18"), rates.get("commissionGstRate"));
-        assertEquals(new BigDecimal("0.10"), rates.get("tdsRate"));
+        Authentication a = mock(Authentication.class); assertThrows(AccessDeniedException.class, () -> service.resolveUser(a));
+        when(a.isAuthenticated()).thenReturn(true); when(a.getPrincipal()).thenReturn(instructor);
+        assertSame(instructor, service.resolveUser(a));
+        when(a.getPrincipal()).thenReturn("email"); when(a.getName()).thenReturn("email");
+        assertThrows(AccessDeniedException.class, () -> service.resolveUser(a));
+        when(users.findByEmail("email")).thenReturn(Optional.of(instructor)); assertSame(instructor, service.resolveUser(a));
     }
-
-    @Test
-    void generateStatement_validatesPeriodComputesCommissionGstTdsAndPreventsOverwrite() {
-        assertThrows(AccessDeniedException.class,
-                () -> service.generateStatement(student, new PayoutStatementGenerateRequest()));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.generateStatement(instructor, null));
-
-        PayoutStatementGenerateRequest crossInstructor = new PayoutStatementGenerateRequest();
-        crossInstructor.setInstructorId(99);
-        assertThrows(AccessDeniedException.class, () -> service.generateStatement(instructor, crossInstructor));
-
-        PayoutStatementGenerateRequest badMonth = new PayoutStatementGenerateRequest();
-        badMonth.setMonth("2026-99");
-        assertThrows(IllegalArgumentException.class, () -> service.generateStatement(instructor, badMonth));
-
-        PayoutStatementGenerateRequest reversedDates = new PayoutStatementGenerateRequest();
-        reversedDates.setStartDate("2026-11-15");
-        reversedDates.setEndDate("2026-11-01");
-        assertThrows(IllegalArgumentException.class, () -> service.generateStatement(instructor, reversedDates));
-
-        PayoutStatementGenerateRequest badPeriodType = new PayoutStatementGenerateRequest();
-        badPeriodType.setStartDate("2026-11-01");
-        badPeriodType.setEndDate("2026-11-30");
-        badPeriodType.setPeriodType("WEEKLY");
-        assertThrows(IllegalArgumentException.class, () -> service.generateStatement(instructor, badPeriodType));
-
-        // Duplicate series raises IllegalStateException (DR-PY06 immutability)
-        PayoutStatementGenerateRequest validMonth = new PayoutStatementGenerateRequest();
-        validMonth.setMonth("2026-11");
-        InstructorPayoutStatement prior = new InstructorPayoutStatement();
-        prior.setVersionNumber(1);
-        prior.setStatementNumber("STMT-2026-11-I7-V1");
-        when(statementRepository.findBySeriesKeyOrderByVersionDesc("I7-20261101_20261130"))
-                .thenReturn(List.of(prior));
-        assertThrows(IllegalStateException.class, () -> service.generateStatement(instructor, validMonth));
-
-        // Full generation with 1 regular sale + 1 partially refunded split-tender sale + 1 settled payout
-        stubRates("0.20", "0.18", "0.10");
-        when(statementRepository.findBySeriesKeyOrderByVersionDesc("I7-20261101_20261130"))
-                .thenReturn(List.of());
-        when(courseRepository.findByInstructorId(7)).thenReturn(List.of(course));
-
-        Payment pFull = new Payment();
-        pFull.setCourse(course);
-        pFull.setAmount(new BigDecimal("1000.00"));
-        pFull.setWalletAmountUsed(BigDecimal.ZERO);
-        pFull.setPlatformFee(new BigDecimal("236.00"));
-        pFull.setRefundStatus("none");
-
-        Payment pPartialRefund = new Payment();
-        pPartialRefund.setCourse(course);
-        pPartialRefund.setAmount(new BigDecimal("300.00"));
-        pPartialRefund.setWalletAmountUsed(new BigDecimal("200.00"));
-        pPartialRefund.setPlatformFee(new BigDecimal("100.00"));
-        pPartialRefund.setRefundStatus("refunded");
-        pPartialRefund.setRefundAmount(new BigDecimal("250.00"));
-
-        when(paymentRepository.findConfirmedPaymentsForEarnings(eq(List.of(55)), any(), any()))
-                .thenReturn(List.of(pFull, pPartialRefund));
-
-        InstructorPayout settled = new InstructorPayout();
-        settled.setStatus("successful");
-        settled.setAmount(new BigDecimal("500.00"));
-        settled.setPayoutDate(LocalDateTime.of(2026, 11, 20, 12, 0));
-        when(payoutRepository.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(settled));
-
-        InstructorPayoutAccount account = new InstructorPayoutAccount();
-        account.setMaskedPan("AB•••••34F");
-        account.setAccountType("BANK");
-        account.setMaskedAccount("•••• 6789");
-        when(payoutAccountService.findByInstructorId(7)).thenReturn(Optional.of(account));
-
-        when(statementRepository.save(any())).thenAnswer(inv -> {
-            InstructorPayoutStatement s = inv.getArgument(0);
-            s.setId(44);
-            return s;
-        });
-
-        PayoutStatementResponse resp = service.generateStatement(instructor, validMonth);
-        assertEquals(44, resp.getId());
-        assertEquals("STMT-2026-11-I7-V1", resp.getStatementNumber());
-        assertEquals("ISSUED", resp.getStatus());
-        assertTrue(resp.isLatest());
-        assertEquals(new BigDecimal("1500.00"), resp.getGrossSales());
-        assertEquals(new BigDecimal("250.00"), resp.getRefundsAmount());
-        assertEquals(new BigDecimal("1250.00"), resp.getNetSales());
-        // pFull fee = 236.00, pPartialRefund netFee = 100 * 250 / 500 = 50.00 -> totalCommission 286.00
-        assertEquals(new BigDecimal("286.00"), resp.getTotalCommission());
-        assertEquals(new BigDecimal("964.00"), resp.getGrossRoyalty());
-        assertEquals(new BigDecimal("96.40"), resp.getTdsAmount());
-        assertEquals(new BigDecimal("867.60"), resp.getNetPayableAmount());
-        assertEquals(2, resp.getConfirmedTransactionsCount());
-        assertEquals(1, resp.getPayoutsCount());
-        assertEquals(new BigDecimal("500.00"), resp.getPaidOutInPeriod());
-        assertEquals("AB•••••34F", resp.getMaskedPan());
-        assertEquals("BANK •••• 6789", resp.getMaskedPayoutAccount());
-        assertEquals(1, resp.getCourseLineItems().size());
-        assertNotNull(resp.getSha256Digest());
-        assertEquals("/api/instructor/payout-statements/44/pdf", resp.getPdfDownloadUrl());
-        verify(lockRepository, times(2)).lockStudent(7);
-        verify(paymentAuditService).record(startsWith("stmt-"), eq("payout.statement.issued"), any());
+    @Test void generatesEmptyMonthlyStatement() {
+        var r = service.generateStatement(instructor, month("2026-11"));
+        assertEquals("STMT-2026-11-I7-V1", r.getStatementNumber()); assertTrue(r.isImmutable()); assertTrue(r.isLatest());
+        assertEquals(money("0.00"), r.getNetPayableAmount()); assertEquals(64, r.getSha256Digest().length());
+        assertTrue(r.getCourseLineItems().isEmpty()); verify(locks).lockStudent(7);
+        verify(audit).record(anyString(), eq("payout.statement.issued"), anyMap());
     }
-
-    @Test
-    void correctStatementListGetVersionsAndRenderPdf_enforceImmutabilityAndAuthorization() {
-        InstructorPayoutStatement v1 = new InstructorPayoutStatement();
-        v1.setId(10);
-        v1.setStatementNumber("STMT-20261101-20261115-I7-V1");
-        v1.setStatementSeriesKey("I7-20261101_20261115");
-        v1.setVersionNumber(1);
-        v1.setInstructor(instructor);
-        v1.setPeriodType("CUSTOM");
-        v1.setPeriodLabel("2026-11-01 to 2026-11-15");
-        v1.setPeriodStart(LocalDateTime.of(2026, 11, 1, 0, 0));
-        v1.setPeriodEnd(LocalDateTime.of(2026, 11, 15, 23, 59));
-        v1.setStatus("ISSUED");
-        v1.setIsLatest(Boolean.TRUE);
-        v1.setNetPayableAmount(new BigDecimal("500.00"));
-
-        when(statementRepository.findByIdWithUsers(10)).thenReturn(Optional.of(v1));
-        when(statementRepository.findByIdWithUsers(999)).thenReturn(Optional.empty());
-        assertThrows(ResourceNotFoundException.class, () -> service.getStatement(instructor, 999));
-        assertThrows(AccessDeniedException.class, () -> service.getStatement(otherInstructor, 10));
-
-        PayoutStatementCorrectionRequest shortReason = new PayoutStatementCorrectionRequest();
-        shortReason.setCorrectionReason("abc");
-        assertThrows(IllegalArgumentException.class, () -> service.correctStatement(admin, 10, shortReason));
-
-        // Non-admin cannot pass non-zero manual monetary adjustment
-        PayoutStatementCorrectionRequest instructorAdj = new PayoutStatementCorrectionRequest();
-        instructorAdj.setCorrectionReason("Instructor trying adjustment");
-        instructorAdj.setAdjustmentAmount(new BigDecimal("50.00"));
-        assertThrows(AccessDeniedException.class, () -> service.correctStatement(instructor, 10, instructorAdj));
-
-        stubRates("0.20", "0.18", "0.10");
-        when(courseRepository.findByInstructorId(7)).thenReturn(List.of());
-        when(payoutRepository.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of());
-        when(payoutAccountService.findByInstructorId(7)).thenReturn(Optional.empty());
-        when(statementRepository.findBySeriesKeyOrderByVersionDesc("I7-20261101_20261115"))
-                .thenReturn(List.of(v1));
-        when(statementRepository.save(any())).thenAnswer(inv -> {
-            InstructorPayoutStatement s = inv.getArgument(0);
-            if (s.getId() == null) s.setId(11);
-            return s;
-        });
-
-        PayoutStatementCorrectionRequest adminCorrection = new PayoutStatementCorrectionRequest();
-        adminCorrection.setCorrectionReason("TDS withholding credit adjustment");
-        adminCorrection.setAdjustmentAmount(new BigDecimal("125.50"));
-
-        PayoutStatementResponse v2 = service.correctStatement(admin, 10, adminCorrection);
-        assertEquals("SUPERSEDED", v1.getStatus());
-        assertFalse(v1.getIsLatest());
-        assertEquals(2, v2.getVersionNumber());
-        assertEquals(10, v2.getSupersedesStatementId());
-        assertEquals(new BigDecimal("125.50"), v2.getAdjustmentAmount());
-        assertEquals(new BigDecimal("125.50"), v2.getNetPayableAmount());
-        verify(paymentAuditService).record(startsWith("stmt-"), eq("payout.statement.corrected"), any());
-
-        // List pagination & filtering
-        assertThrows(IllegalArgumentException.class,
-                () -> service.listStatements(admin, null, true, "ALL", -1, 10));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.listStatements(admin, null, true, "BAD", 0, 10));
-        assertThrows(AccessDeniedException.class,
-                () -> service.listStatements(instructor, 99, true, "ALL", 0, 10));
-
-        InstructorPayoutStatement v2Entity = new InstructorPayoutStatement();
-        v2Entity.setId(11);
-        v2Entity.setStatementNumber("STMT-20261101-20261115-I7-V2");
-        v2Entity.setVersionNumber(2);
-        v2Entity.setPeriodType("CUSTOM");
-        v2Entity.setIsLatest(Boolean.TRUE);
-        v2Entity.setInstructor(instructor);
-        when(statementRepository.findByInstructorIdOrderByPeriodDesc(7)).thenReturn(List.of(v2Entity, v1));
-
-        Map<String, Object> latestPage = service.listStatements(instructor, 7, true, "CUSTOM", 0, 10);
-        assertEquals(1L, latestPage.get("totalElements"));
-        assertEquals(1, ((List<?>) latestPage.get("statements")).size());
-
-        when(pdfRenderer.renderPdf(any())).thenReturn(new byte[]{1, 2, 3});
-        var pdf = service.renderStatementPdf(admin, 10);
-        assertEquals("payout-statement-STMT-20261101-20261115-I7-V1.pdf", pdf.filename());
-        assertArrayEquals(new byte[]{1, 2, 3}, pdf.pdfBytes());
-
-        assertEquals(1, service.getStatementVersions(admin, 10).size());
+    @Test void generatesStatementWithSalesRefundsAndPayouts() {
+        Course c = new Course(instructor, "Networks", "Course"); c.setId(11);
+        Payment p = new Payment(); p.setCourse(c); p.setAmount(money("100")); p.setWalletAmountUsed(money("20")); p.setPlatformFee(null);
+        Payment refund = new Payment(); refund.setCourse(c); refund.setAmount(money("100")); refund.setRefundStatus("refunded"); refund.setRefundAmount(money("50")); refund.setPlatformFee(money("20"));
+        Payment full = new Payment(); full.setCourse(c); full.setAmount(money("10")); full.setRefundStatus("refunded"); full.setRefundAmount(money("15"));
+        when(courses.findByInstructorId(7)).thenReturn(List.of(c));
+        when(payments.findConfirmedPaymentsForEarnings(eq(List.of(11)), any(), any())).thenReturn(List.of(p, refund, full));
+        InstructorPayout paid = mock(InstructorPayout.class); when(paid.getPayoutDate()).thenReturn(LocalDateTime.parse("2026-11-10T00:00:00"));
+        when(paid.getEffectiveStatus()).thenReturn("successful"); when(paid.getAmount()).thenReturn(money("20"));
+        when(payouts.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(paid, new InstructorPayout()));
+        var r = service.generateStatement(instructor, month("2026-11"));
+        assertEquals(money("230.00"), r.getGrossSales()); assertEquals(money("60.00"), r.getRefundsAmount());
+        assertEquals(money("34.00"), r.getTotalCommission()); assertEquals(money("122.40"), r.getNetPayableAmount());
+        assertEquals(money("20.00"), r.getPaidOutInPeriod()); assertEquals(1, r.getCourseLineItems().size());
+    }
+    @Test void customPeriodAndAdminScope() {
+        var request = dates("2026-11-01", "2026-11-05T12:00:00", " quarterly "); request.setInstructorId(7);
+        when(users.findById(7)).thenReturn(Optional.of(instructor));
+        var r = service.generateStatement(admin, request);
+        assertEquals("QUARTERLY", r.getPeriodType()); assertEquals("STMT-20261101-20261105-I7-V1", r.getStatementNumber());
+        assertEquals("CUSTOM", service.generateStatement(instructor, dates("2026-11-01T01:00:00", "2026-11-03", null)).getPeriodType());
+    }
+    @Test void validatesPeriodAndPermissions() {
+        assertThrows(AccessDeniedException.class, () -> service.generateStatement(user(1,"student"), month("2026-11")));
+        assertThrows(IllegalArgumentException.class, () -> service.generateStatement(instructor, null));
+        assertThrows(IllegalArgumentException.class, () -> service.generateStatement(instructor, month("bad")));
+        for (var r : List.of(dates(null,"2026-11-02",null), dates("bad","2026-11-02",null), dates("2026-11-01","bad",null), dates("2026-11-03","2026-11-02",null), dates("2026-11-01","2026-11-02","WEEKLY")))
+            assertThrows(IllegalArgumentException.class, () -> service.generateStatement(instructor,r));
+        var other = month("2026-11"); other.setInstructorId(123);
+        assertThrows(AccessDeniedException.class, () -> service.generateStatement(instructor,other));
+        assertThrows(ResourceNotFoundException.class, () -> service.generateStatement(admin,other));
+    }
+    @Test void refusesDuplicateAndCreatesCorrection() {
+        var old = oldStatement(); when(statements.findBySeriesKeyOrderByVersionDesc(old.getStatementSeriesKey())).thenReturn(List.of(old));
+        assertThrows(IllegalStateException.class, () -> service.generateStatement(instructor,month("2026-11")));
+        when(statements.findByIdWithUsers(10)).thenReturn(Optional.of(old));
+        PayoutStatementCorrectionRequest r = new PayoutStatementCorrectionRequest();
+        assertThrows(IllegalArgumentException.class, () -> service.correctStatement(instructor,10,r));
+        r.setCorrectionReason("Correct amount"); r.setAdjustmentAmount(money("12.50"));
+        assertThrows(AccessDeniedException.class, () -> service.correctStatement(instructor,10,r));
+        var corrected = service.correctStatement(admin,10,r);
+        assertEquals(2, corrected.getVersionNumber()); assertEquals(10, corrected.getSupersedesStatementId());
+        assertEquals(money("12.50"), corrected.getNetPayableAmount()); assertFalse(old.getIsLatest()); assertEquals("SUPERSEDED",old.getStatus());
+    }
+    @Test void retrievesListsVersionsAndPdf() {
+        var old = oldStatement(); when(statements.findByIdWithUsers(10)).thenReturn(Optional.of(old));
+        when(statements.findBySeriesKeyOrderByVersionDesc(old.getStatementSeriesKey())).thenReturn(List.of(old));
+        when(statements.findByInstructorIdOrderByPeriodDesc(7)).thenReturn(List.of(old));
+        when(statements.findAllOrderByPeriodDesc()).thenReturn(List.of(old));
+        assertEquals(10,service.getStatement(instructor,10).getId());
+        assertEquals(1,service.getStatementVersions(admin,10).size());
+        assertEquals(1L,service.listStatements(instructor,null,true,"monthly",0,10).get("totalElements"));
+        assertEquals(0L,service.listStatements(admin,null,false,"CUSTOM",0,10).get("totalElements"));
+        assertThrows(AccessDeniedException.class, () -> service.getStatement(user(9,"instructor"),10));
+        assertThrows(ResourceNotFoundException.class, () -> service.getStatement(admin,999));
+        assertThrows(IllegalArgumentException.class, () -> service.listStatements(admin,null,false,null,-1,10));
+        assertThrows(AccessDeniedException.class, () -> service.listStatements(instructor,8,false,null,0,10));
+        when(pdf.renderPdf(any())).thenReturn(new byte[]{1,2,3});
+        var download = service.renderStatementPdf(instructor,10); assertArrayEquals(new byte[]{1,2,3},download.pdfBytes()); assertEquals("digest",download.sha256Digest());
+    }
+    @Test void invalidCommissionRateFallsBack() {
+        when(policy.current()).thenReturn(Map.of("commissionRate","invalid"));
+        assertEquals(money("0.20"),service.getCurrentAdminTaxRates().get("commissionRate"));
+        when(policy.current()).thenReturn(Map.of()); assertEquals(money("0.20"),service.getCurrentAdminTaxRates().get("commissionRate"));
     }
 }

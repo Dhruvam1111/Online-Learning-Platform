@@ -51,4 +51,26 @@ class CustomAuthenticationEntryPointTest {
         JsonNode nullJson = objectMapper.readTree(nullResponse.getContentAsString());
         assertEquals("Full authentication is required to access this resource", nullJson.get("message").asText());
     }
+
+    @Test
+    void commence_usesProvidedObjectMapper() throws Exception {
+        CustomAuthenticationEntryPoint entryPoint =
+                new CustomAuthenticationEntryPoint(objectMapper);
+
+        MockHttpServletResponse response =
+                new MockHttpServletResponse();
+
+        entryPoint.commence(
+                new MockHttpServletRequest(),
+                response,
+                new BadCredentialsException("Invalid token")
+        );
+
+        assertEquals(401, response.getStatus());
+
+        JsonNode json =
+                objectMapper.readTree(response.getContentAsString());
+
+        assertEquals("Invalid token", json.get("message").asText());
+    }
 }

@@ -118,4 +118,76 @@ class TraceIdFilterTest {
         assertThrows(RuntimeException.class, () -> filter.doFilter(request, response, filterChain));
         assertNull(MDC.get(TraceIdFilter.MDC_TRACE_ID_KEY));
     }
+
+    @Test
+    void testBlankTraceIdFallsBackToCorrelationId() {
+        request.addHeader(TraceIdFilter.TRACE_ID_HEADER, "   ");
+        request.addHeader(
+                TraceIdFilter.CORRELATION_ID_HEADER,
+                "correlation-123"
+        );
+
+        assertEquals(
+                "correlation-123",
+                filter.resolveTraceId(request)
+        );
+    }
+
+    @Test
+    void testBlankCorrelationIdFallsBackToRequestId() {
+        request.addHeader(
+                TraceIdFilter.CORRELATION_ID_HEADER, "   "
+        );
+
+        request.addHeader(
+                TraceIdFilter.REQUEST_ID_HEADER, "request-123"
+        );
+
+        assertEquals(
+                "request-123",
+                filter.resolveTraceId(request)
+        );
+    }
+
+    @Test
+    void testBlankRequestIdGeneratesUuid() {
+        request.addHeader(
+                TraceIdFilter.REQUEST_ID_HEADER, "   "
+        );
+
+        String result = filter.resolveTraceId(request);
+
+        assertEquals(
+                result,
+                java.util.UUID.fromString(result).toString()
+        );
+    }
+
+    @Test
+    void testOnlySpecialCharactersGenerateUuid() {
+        request.addHeader(
+                TraceIdFilter.TRACE_ID_HEADER, "!@#$%^&*"
+        );
+
+        String result = filter.resolveTraceId(request);
+
+        assertEquals(
+                result,
+                java.util.UUID.fromString(result).toString()
+        );
+    }
+
+    @Test
+    void testTraceIdLongerThan64CharactersGeneratesUuid() {
+        request.addHeader(
+                TraceIdFilter.TRACE_ID_HEADER, "a".repeat(65)
+        );
+
+        String result = filter.resolveTraceId(request);
+
+        assertEquals(
+                result,
+                java.util.UUID.fromString(result).toString()
+        );
+    }
 }

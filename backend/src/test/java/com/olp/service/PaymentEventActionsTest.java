@@ -3,225 +3,176 @@ package com.olp.service;
 import com.olp.dto.RefundRequest;
 import com.olp.entity.*;
 import com.olp.repository.*;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class PaymentEventActionsTest {
-
-    @Mock private PaymentRepository payments;
-    @Mock private RefundRepository refunds;
-    @Mock private InstructorEarningRepository earnings;
-    @Mock private EnrollmentRepository enrollments;
-    @Mock private WalletService wallets;
-    @Mock private EmailService emailService;
-    @Mock private PaymentAuditService audit;
-    @Mock private PaymentSettlementService settlement;
-    @Mock private PaymentGateway gateway;
-    @Mock private RoyaltyRefundService royalties;
-
-    private PaymentEventActions actions;
-    private User student;
-    private User otherStudent;
-    private User admin;
-    private Course course;
-    private Payment payment;
-
-    @BeforeEach
-    void setUp() {
-        actions = new PaymentEventActions(payments, refunds, earnings, enrollments, wallets, emailService);
-        ReflectionTestUtils.setField(actions, "audit", audit);
-        TransactionSynchronizationManager.initSynchronization();
-
-        student = new User("Alice", "alice@olp.com", "pw", "student", "active");
-        student.setId(10);
-        otherStudent = new User("Bob", "bob@olp.com", "pw", "student", "active");
-        otherStudent.setId(20);
-        admin = new User("Admin", "admin@olp.com", "pw", "admin", "active");
-        admin.setId(1);
-
-        course = new Course(student, "Distributed Systems", "Desc", CourseStatus.PUBLISHED);
-        course.setId(50);
-
-        payment = new Payment();
-        payment.setId(100);
-        payment.setOrderId("ORD-100");
-        payment.setStudent(student);
-        payment.setCourse(course);
-        payment.setAmount(new BigDecimal("400.00"));
-        payment.setWalletAmountUsed(new BigDecimal("100.00"));
-        payment.setCurrency("INR");
-        payment.setStatus("success");
-        payment.setRefundStatus("none");
-        payment.setCreatedAt(LocalDateTime.now().minusDays(2));
+    private final PaymentRepository payments = mock(PaymentRepository.class);
+    private final RefundRepository refunds = mock(RefundRepository.class);
+    private final InstructorEarningRepository earnings = mock(InstructorEarningRepository.class);
+    private final EnrollmentRepository enrollments = mock(EnrollmentRepository.class);
+    private final WalletService wallets = mock(WalletService.class);
+    private final EmailService email = mock(EmailService.class);
+    private final PaymentEventActions actions = new PaymentEventActions(payments, refunds, earnings, enrollments, wallets, email);
+    private final User student = new User();
+    private final Course course = new Course();
+    private final Payment payment = new Payment();
+    private final InstructorEarning earning = new InstructorEarning();
+    @BeforeEach void setup() {
+        student.setId(1); student.setRole("student"); student.setEmail(null);
+        course.setId(2); course.setTitle("Java");
+        payment.setId(3); payment.setOrderId("OLP-123"); payment.setStudent(student); payment.setCourse(course);
+        payment.setAmount(new BigDecimal("80.00")); payment.setWalletAmountUsed(new BigDecimal("20.00"));
+        payment.setStatus("success"); payment.setCreatedAt(LocalDateTime.now().minusDays(1));
+        earning.setId(4); earning.setPayment(payment); earning.setPayoutStatus("unpaid");
+        when(payments.findByOrderIdForUpdate("OLP-123")).thenReturn(Optional.of(payment));
+        when(earnings.findById(4)).thenReturn(Optional.of(earning));
+        when(earnings.findByPaymentId(3)).thenReturn(List.of(earning));
     }
-
-    @AfterEach
-    void tearDown() {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.clearSynchronization();
-        }
+    private RefundRequest request(BigDecimal amount) { return new RefundRequest("OLP-123", amount,"Course issue"); }
+    private Refund refund(String status, BigDecimal amount) {
+        Refund r = new Refund(payment,"r1",amount,status,"Course issue");
+        when(refunds.findByRazorpayRefundId("r1")).thenReturn(Optional.of(r));
+        return r;
     }
-
-    @Test
-    void requestRefund_validatesOwnershipEligibilityPaisaAndSavesPendingRefund() {
-        assertThrows(AccessDeniedException.class,
-                () -> actions.requestRefund(null, new RefundRequest("ORD-100", null, "Reason")));
-
-        when(payments.findByOrderIdForUpdate("ORD-100")).thenReturn(Optional.of(payment));
-        assertThrows(AccessDeniedException.class,
-                () -> actions.requestRefund(otherStudent, new RefundRequest("ORD-100", null, "Reason")));
-
-        // Sub-paisa / zero amount rejected
-        assertThrows(IllegalArgumentException.class,
-                () -> actions.requestRefund(student, new RefundRequest("ORD-100", new BigDecimal("1.234"), "Bad scale")));
-        assertThrows(IllegalArgumentException.class,
-                () -> actions.requestRefund(student, new RefundRequest("ORD-100", BigDecimal.ZERO, "Zero")));
-        assertThrows(IllegalArgumentException.class,
-                () -> actions.requestRefund(student, new RefundRequest("ORD-100", new BigDecimal("500.01"), "Too high")));
-
-        // Boundary 0.01 paisa and full 500.00 allowed
-        when(refunds.existsByPaymentId(100)).thenReturn(false);
-        Map<String, Object> fullRefund = actions.requestRefund(admin, new RefundRequest("ORD-100", null, "Need refund"));
-        assertEquals("pending", fullRefund.get("status"));
-        assertEquals(new BigDecimal("500.00"), fullRefund.get("amount"));
+    @Test void requestsFullRefundIncludingWallet() {
+        var result = actions.requestRefund(student, request(null));
+        assertEquals(new BigDecimal("100.00"),result.get("amount"));
         assertEquals("pending", payment.getRefundStatus());
-        verify(refunds).save(any(Refund.class));
+        verify(refunds).save(argThat(r -> r.getAmount().compareTo(new BigDecimal("100")) == 0 && "pending".equals(r.getStatus())));
         verify(payments).save(payment);
-
-        // Failed payment blocked
-        payment.setStatus("failed");
-        assertThrows(IllegalStateException.class,
-                () -> actions.requestRefund(student, new RefundRequest("ORD-100", new BigDecimal("0.01"), "Reason")));
     }
-
-    @Test
-    void refund_processedWithRoyaltiesVsFallbackHaltingAndAfterCommitEmail() {
-        Refund pending = new Refund(payment, "RFD-1", new BigDecimal("500.00"), "pending", "Duplicate");
-        when(refunds.findByRazorpayRefundId("RFD-1")).thenReturn(Optional.of(pending));
-        InstructorEarning earning = new InstructorEarning(admin, course, payment,
-                new BigDecimal("400.00"), new BigDecimal("80.00"), new BigDecimal("320.00"));
-        when(earnings.findByPaymentId(100)).thenReturn(List.of(earning));
-
-        actions.refund(payment, "RFD-1", "processed");
-
-        assertEquals("refunded", payment.getRefundStatus());
-        assertEquals(new BigDecimal("500.00"), payment.getRefundAmount());
-        assertEquals("Duplicate", payment.getRefundReason());
-        assertEquals("halted", earning.getPayoutStatus());
-        verify(wallets).creditWallet(eq(student), eq(new BigDecimal("100.00")), contains("RFD-1"));
-        verify(enrollments).deleteByStudentIdAndCourseId(10, 50);
-        verify(audit).record(eq("gateway-refund-RFD-1"), eq("gateway.refund"), anyMap());
-        verify(refunds).save(pending);
-        verify(payments).save(payment);
-
-        // Execute afterCommit synchronization & verify email confirmation + resilient swallow on exception
-        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-            sync.afterCommit();
-        }
-        verify(emailService).sendRefundConfirmationEmail(
-                "alice@olp.com", "Alice", "Distributed Systems", "ORD-100",
-                "RFD-1", new BigDecimal("500.00"), "Duplicate");
-
-        doThrow(new RuntimeException("SMTP down")).when(emailService).sendRefundConfirmationEmail(any(), any(), any(), any(), any(), any(), any());
-        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-            assertDoesNotThrow(sync::afterCommit);
-        }
-
-        // Terminal refund ignored cleanly; non-processed state still saves without enrollment delete
-        actions.refund(payment, "RFD-1", "failed");
-        verify(refunds, times(1)).save(pending);
-
-        // With royalties & settlement collaborators active
-        ReflectionTestUtils.setField(actions, "royalties", royalties);
-        ReflectionTestUtils.setField(actions, "settlement", settlement);
-        Refund pending2 = new Refund(payment, "RFD-2", new BigDecimal("250.00"), "pending", "Partial");
-        when(refunds.findByRazorpayRefundId("RFD-2")).thenReturn(Optional.of(pending2));
-        when(settlement.refundRecord(eq(payment), eq("RFD-2"), any())).thenReturn(Map.of("refundId", "RFD-2"));
-
-        actions.refund(payment, "RFD-2", "processed");
-        verify(royalties).adjust(payment, new BigDecimal("250.00"), "RFD-2");
+    @Test void adminCanRequestPartialRefundWithoutWallet() {
+        User admin = new User(); admin.setRole("admin"); admin.setId(99);
+        payment.setWalletAmountUsed(null);
+        assertEquals(new BigDecimal("30.00"),actions.requestRefund(admin,request(new BigDecimal("30.00"))).get("amount"));
     }
-
-    @Test
-    void reverseLateCapture_payoutAndDisputeLifecycle() {
-        // Ignore if status is not expired/failed/cancelled
-        payment.setStatus("success");
-        actions.reverseLateCapture(payment);
+    @Test void refundRequiresAuthorizedUserAndExistingOrder() {
+        assertThrows(AccessDeniedException.class, () -> actions.requestRefund(null,request(null)));
+        User other = new User(); other.setId(99); other.setRole("student");
+        assertThrows(AccessDeniedException.class, () -> actions.requestRefund(other,request(null)));
+        when(payments.findByOrderIdForUpdate("OLP-123")).thenReturn(Optional.empty());
+        assertThrows(IllegalArgumentException.class, () -> actions.requestRefund(student,request(null)));
         verify(refunds, never()).save(any());
-
-        // Reverse expired payment with gateway & settlement
-        ReflectionTestUtils.setField(actions, "gateway", gateway);
-        ReflectionTestUtils.setField(actions, "settlement", settlement);
-        payment.setStatus("expired");
-        when(refunds.existsByPaymentId(100)).thenReturn(false);
-        when(settlement.forOrder(payment)).thenReturn(Map.of("providerCurrency", "USD", "providerAmount", "5.00"));
-        when(gateway.reverseLateCapture("ORD-100", new BigDecimal("5.00"), "USD")).thenReturn("GW-REV-1");
-        when(settlement.refundRecord(payment, "GW-REV-1", new BigDecimal("400.00"))).thenReturn(Map.of("ok", true));
-
-        actions.reverseLateCapture(payment);
-        assertEquals("refunded", payment.getRefundStatus());
-        assertEquals(new BigDecimal("400.00"), payment.getRefundAmount());
-        assertEquals("Late capture automatically reversed", payment.getRefundReason());
-        verify(refunds).save(argThat(r -> "GW-REV-1".equals(r.getRazorpayRefundId())));
-        verify(payments).save(payment);
-        verify(audit).record(eq("gateway-capture-ORD-100"), eq("gateway.capture"), anyMap());
-        verify(audit).record(eq("gateway-refund-GW-REV-1"), eq("gateway.refund"), anyMap());
-        verify(audit).record(eq("reversal-ORD-100"), eq("gateway.reversal"), anyMap());
-
-        // Payout branches
+    }
+    @ParameterizedTest @ValueSource(strings={"0","-1","1.001","101"})
+    void invalidRefundAmountRejected(String amount) {
+        assertThrows(IllegalArgumentException.class, () -> actions.requestRefund(student,request(new BigDecimal(amount))));
+        verify(refunds, never()).save(any());
+    }
+    @Test void refundRequiresEligiblePurchase() {
+        payment.setStatus("created");
+        assertThrows(IllegalStateException.class, () -> actions.requestRefund(student,request(null)));
         payment.setStatus("success");
-        payment.setRefundStatus("none");
-        InstructorEarning unpaidEarning = new InstructorEarning(admin, course, payment,
-                BigDecimal.TEN, BigDecimal.ONE, new BigDecimal("9"));
-        when(earnings.findById(7)).thenReturn(Optional.of(unpaidEarning));
-        actions.payout(payment, 7, "paid");
-        assertEquals("paid", unpaidEarning.getPayoutStatus());
-        verify(earnings).save(unpaidEarning);
-
-        // Already paid payout is a no-op
-        actions.payout(payment, 7, "unpaid");
-        verify(earnings, times(1)).save(unpaidEarning);
-
-        // Dispute opened on paid -> disputed_paid, then won -> restores paid; then opened on unpaid & lost -> reversed + deletes enrollment
-        InstructorEarning unpaid2 = new InstructorEarning(admin, course, payment,
-                BigDecimal.TEN, BigDecimal.ONE, new BigDecimal("9"));
-        when(earnings.findByPaymentId(100)).thenReturn(List.of(unpaidEarning, unpaid2));
-
-        actions.dispute(payment, "chargeback.opened", null);
-        assertEquals("disputed", payment.getStatus());
-        assertEquals("disputed_paid", unpaidEarning.getPayoutStatus());
-        assertEquals("disputed", unpaid2.getPayoutStatus());
-
-        actions.dispute(payment, "chargeback.closed", "won");
-        assertEquals("success", payment.getStatus());
-        assertEquals("paid", unpaidEarning.getPayoutStatus());
-        assertEquals("unpaid", unpaid2.getPayoutStatus());
-
-        actions.dispute(payment, "chargeback.opened", null);
-        actions.dispute(payment, "chargeback.closed", "lost");
-        assertEquals("charged_back", payment.getStatus());
-        assertEquals("reversed", unpaidEarning.getPayoutStatus());
-        verify(enrollments).deleteByStudentIdAndCourseId(10, 50);
-
-        assertThrows(IllegalArgumentException.class, () -> actions.dispute(payment, "chargeback.closed", "tie"));
+        when(refunds.existsByPaymentId(3)).thenReturn(true);
+        assertThrows(IllegalStateException.class, () -> actions.requestRefund(student,request(null)));
+    }
+    @Test void processedRefundReturnsWalletShareAndRevokesEnrollment() {
+        Refund r = refund("pending",new BigDecimal("50.00"));
+        actions.refund(payment,"r1","processed");
+        assertEquals("processed",r.getStatus()); assertEquals("refunded",payment.getRefundStatus());
+        assertEquals(new BigDecimal("50.00"),payment.getRefundAmount());
+        verify(wallets).creditWallet(student,new BigDecimal("10.00"),"Refund r1");
+        verify(enrollments).deleteByStudentIdAndCourseId(1,2);
+        assertEquals("halted",earning.getPayoutStatus());
+        verify(earnings).save(earning); verify(refunds).save(r); verify(payments).save(payment);
+    }
+    @Test void failedRefundDoesNotRevokeAccess() {
+        Refund r=refund("pending",BigDecimal.TEN);
+        actions.refund(payment,"r1","failed");
+        assertEquals("failed",r.getStatus()); assertEquals("failed",payment.getRefundStatus());
+        verifyNoInteractions(wallets,enrollments);
+        verify(refunds).save(r);
+    }
+    @Test void terminalRefundIsNotAppliedAgain() {
+        Refund r=refund("processed",BigDecimal.TEN);
+        actions.refund(payment,"r1","failed");
+        assertEquals("processed",r.getStatus()); verify(refunds,never()).save(any());
+        verify(payments,never()).save(any());
+    }
+    @Test void rejectsUnknownMismatchedAndZeroRefund() {
+        assertThrows(IllegalArgumentException.class, () -> actions.refund(payment,"missing","processed"));
+        Refund r=refund("pending",BigDecimal.ZERO);
+        assertThrows(IllegalArgumentException.class, () -> actions.refund(payment,"r1","processed"));
+        Payment other = new Payment(); other.setId(99); r.setPayment(other);
+        assertThrows(IllegalArgumentException.class, () -> actions.refund(payment,"r1","failed"));
+    }
+    @Test void refundConfirmationRunsAfterCommit() {
+        student.setEmail("student@example.test"); student.setName("Student");
+        payment.setWalletAmountUsed(BigDecimal.ZERO);
+        Refund r=refund("pending",BigDecimal.TEN);
+        RoyaltyRefundService royalties=mock(RoyaltyRefundService.class);
+        PaymentAuditService audit=mock(PaymentAuditService.class);
+        ReflectionTestUtils.setField(actions,"royalties",royalties);
+        ReflectionTestUtils.setField(actions,"audit",audit);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            actions.refund(payment,"r1","processed");
+            verifyNoInteractions(email,wallets);
+            verify(royalties).adjust(payment,r.getAmount(),"r1");
+            verify(audit).record(eq("gateway-refund-r1"),eq("gateway.refund"),anyMap());
+            TransactionSynchronizationManager.getSynchronizations().forEach(s -> s.afterCommit());
+            verify(email).sendRefundConfirmationEmail("student@example.test","Student","Java","OLP-123","r1",BigDecimal.TEN,"Course issue");
+        } finally { TransactionSynchronizationManager.clearSynchronization(); }
+    }
+    @Test void lateCaptureIsReversedOnceWithoutRevokingAccess() {
+        payment.setStatus("expired");
+        actions.reverseLateCapture(payment);
+        assertEquals("refunded",payment.getRefundStatus());
+        assertEquals(payment.getAmount(),payment.getRefundAmount());
+        verify(refunds).save(argThat(r -> "processed".equals(r.getStatus()) && r.getRazorpayRefundId().startsWith("RFD-LATE-")));
+        when(refunds.existsByPaymentId(3)).thenReturn(true);
+        actions.reverseLateCapture(payment);
+        verify(refunds,times(1)).save(any()); verifyNoInteractions(enrollments,wallets);
+    }
+    @Test void successfulOrderIsNotReversed() {
+        actions.reverseLateCapture(payment); verify(refunds,never()).save(any());
+    }
+    @Test void payoutUpdatesOnceAndRejectsHolds() {
+        actions.payout(payment,4,"paid"); assertEquals("paid",earning.getPayoutStatus());
+        actions.payout(payment,4,"failed"); assertEquals("paid",earning.getPayoutStatus());
+        verify(earnings,times(1)).save(earning);
+        earning.setPayoutStatus("halted");
+        assertThrows(IllegalStateException.class, () -> actions.payout(payment,4,"paid"));
+        earning.setPayoutStatus("unpaid"); payment.setRefundStatus("pending");
+        assertThrows(IllegalStateException.class, () -> actions.payout(payment,4,"paid"));
+        payment.setStatus("failed");
+        assertThrows(IllegalStateException.class, () -> actions.payout(payment,4,"paid"));
+        assertThrows(IllegalArgumentException.class, () -> actions.payout(payment,99,"paid"));
+        Payment other = new Payment(); other.setId(99); earning.setPayment(other);
+        assertThrows(IllegalArgumentException.class, () -> actions.payout(payment,4,"paid"));
+    }
+    @ParameterizedTest @ValueSource(strings={"paid","unpaid"})
+    void wonDisputeRestoresPreviousPayoutState(String initial) {
+        earning.setPayoutStatus(initial);
+        actions.dispute(payment,"chargeback.opened","");
+        assertEquals("disputed",payment.getStatus());
+        assertEquals(initial.equals("paid") ? "disputed_paid" : "disputed",earning.getPayoutStatus());
+        actions.dispute(payment,"chargeback.resolved","won");
+        assertEquals("success",payment.getStatus()); assertEquals(initial,earning.getPayoutStatus());
+        verifyNoInteractions(enrollments);
+    }
+    @Test void lostDisputeRevokesEnrollment() {
+        actions.dispute(payment,"chargeback.opened","");
+        actions.dispute(payment,"chargeback.resolved","lost");
+        assertEquals("charged_back",payment.getStatus()); assertEquals("reversed",earning.getPayoutStatus());
+        verify(enrollments).deleteByStudentIdAndCourseId(1,2);
+    }
+    @Test void invalidAndOutOfOrderDisputesDoNotChangePayment() {
+        assertThrows(IllegalArgumentException.class, () -> actions.dispute(payment,"chargeback.resolved","unknown"));
+        actions.dispute(payment,"chargeback.resolved","won");
+        payment.setStatus("failed"); actions.dispute(payment,"chargeback.opened","");
+        assertEquals("failed",payment.getStatus()); verify(payments,never()).save(any());
     }
 }

@@ -1,125 +1,110 @@
 package com.olp.service;
 
-import com.olp.entity.InstructorEarning;
-import com.olp.entity.Payment;
-import com.olp.entity.Refund;
-import com.olp.entity.User;
-import com.olp.repository.InstructorEarningRepository;
-import com.olp.repository.RefundRepository;
-import com.olp.repository.WalletRepository;
+import com.olp.entity.*;
+import com.olp.repository.*;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
-
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
-
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class RoyaltyRefundServiceTest {
-
-    @Mock private InstructorEarningRepository earnings;
-    @Mock private WalletRepository locks;
-    @Mock private PaymentAuditService audit;
-    @Mock private RefundRepository refunds;
-    @Mock private EntityManager entityManager;
-
-    private RoyaltyRefundService service;
-    private User instructor;
-    private Payment payment;
-
-    @BeforeEach
-    void setUp() {
-        service = new RoyaltyRefundService(earnings, locks, audit);
-        ReflectionTestUtils.setField(service, "refunds", refunds);
-        ReflectionTestUtils.setField(service, "entityManager", entityManager);
-
-        instructor = new User("Ada", "ada@olp.test", "hash", "instructor");
-        instructor.setId(5);
-        payment = new Payment();
-        payment.setId(100);
-        payment.setOrderId("ORD-100");
-        payment.setAmount(new BigDecimal("400.00"));
-        payment.setWalletAmountUsed(new BigDecimal("100.00"));
-        payment.setPlatformFee(new BigDecimal("100.00"));
+    private final InstructorEarningRepository earnings=mock(InstructorEarningRepository.class);
+    private final WalletRepository locks=mock(WalletRepository.class);
+    private final PaymentAuditService audit=mock(PaymentAuditService.class);
+    private final RoyaltyRefundService service=new RoyaltyRefundService(earnings,locks,audit);
+    private final Payment payment=new Payment();
+    private final InstructorEarning earning=new InstructorEarning();
+    @BeforeEach void setup() {
+        User instructor=new User(); instructor.setId(8);
+        payment.setId(3); payment.setOrderId("OLP-123"); payment.setAmount(new BigDecimal("80.00"));
+        payment.setWalletAmountUsed(new BigDecimal("20.00")); payment.setPlatformFee(new BigDecimal("20.00"));
+        earning.setId(4); earning.setInstructor(instructor); earning.setPayment(payment); earning.setPayoutStatus("unpaid");
+        when(earnings.findByPaymentId(3)).thenReturn(List.of(earning));
     }
-
-    @Test
-    void adjust_updatesUnpaidHaltedInSettledPayoutAndAlreadyPaidEarningsProportionally() {
-        when(audit.exists("royalty-adjustment-RFD-SKIP")).thenReturn(true);
-        service.adjust(payment, new BigDecimal("500.00"), "RFD-SKIP");
-        verify(earnings, never()).findByPaymentId(any());
-
-        // Partial refund (250 of 500) on unpaid earning resets proportional net and keeps unpaid
-        InstructorEarning unpaid = new InstructorEarning();
-        unpaid.setId(1);
-        unpaid.setInstructor(instructor);
-        unpaid.setPayoutStatus("unpaid");
-        when(earnings.findByPaymentId(100)).thenReturn(List.of(unpaid));
-
-        service.adjust(payment, new BigDecimal("250.00"), "RFD-1");
-        assertEquals(new BigDecimal("250.00"), unpaid.getGrossAmount());
-        assertEquals(new BigDecimal("50.00"), unpaid.getPlatformCommission());
-        assertEquals(new BigDecimal("200.00"), unpaid.getNetInstructorEarning());
-        assertEquals("unpaid", unpaid.getPayoutStatus());
-        verify(locks).lockStudent(5);
-        verify(earnings).save(unpaid);
-        verify(audit).record(eq("royalty-adjustment-RFD-1"), eq("royalty.refund"), any());
-
-        // Full refund on halted earning that was actually included in a settled payout records debt + refunded_paid
-        InstructorEarning haltedInPayout = new InstructorEarning();
-        haltedInPayout.setId(2);
-        haltedInPayout.setInstructor(instructor);
-        haltedInPayout.setPayoutStatus("halted");
-        when(earnings.findByPaymentId(100)).thenReturn(List.of(haltedInPayout));
-        when(audit.list("payout.settled")).thenReturn(List.of(Map.of("earningIds", List.of(2))));
-
-        service.adjust(payment, new BigDecimal("500.00"), "RFD-2");
-        assertEquals("refunded_paid", haltedInPayout.getPayoutStatus());
-        verify(audit).record(eq("royalty-debt-RFD-2"), eq("royalty.debt"), any());
+    private void money(String expected, BigDecimal actual) { assertEquals(0,new BigDecimal(expected).compareTo(actual)); }
+    @Test void repeatedAdjustmentIsIgnored() {
+        when(audit.exists("royalty-adjustment-r1")).thenReturn(true);
+        service.adjust(payment,BigDecimal.TEN,"r1");
+        verifyNoInteractions(earnings,locks); verify(audit,never()).record(anyString(),anyString(),anyMap());
     }
-
-    @Test
-    void debtRecoveredAndRepairProcessedRefunds_trackDebtAndRepairEligibleRefunds() {
-        when(audit.list("royalty.debt")).thenReturn(List.of(
-                Map.of("instructorId", 5, "amount", "300.00"),
-                Map.of("instructorId", 99, "amount", "500.00")
-        ));
-        when(audit.list("royalty.recovered")).thenReturn(List.of(
-                Map.of("instructorId", 5, "amount", "120.00")
-        ));
-        assertEquals(new BigDecimal("180.00"), service.debt(5));
-
-        service.recovered(5, "UTR-1", BigDecimal.ZERO);
-        verify(audit, never()).record(startsWith("royalty-recovered-"), any(), any());
-        service.recovered(5, "UTR-1", new BigDecimal("50.00"));
-        verify(audit).record(eq("royalty-recovered-UTR-1"), eq("royalty.recovered"), any());
-
-        Refund rPending = new Refund(payment, "RFD-P", new BigDecimal("100.00"), "pending", "x");
-        Refund rProcessed = new Refund(payment, "RFD-OK", new BigDecimal("100.00"), "processed", "x");
-        when(refunds.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(rPending, rProcessed));
-        when(entityManager.find(Payment.class, 100, LockModeType.PESSIMISTIC_WRITE)).thenReturn(payment);
-        InstructorEarning e = new InstructorEarning();
-        e.setId(3);
-        e.setInstructor(instructor);
-        e.setPayoutStatus("unpaid");
-        when(earnings.findByPaymentId(100)).thenReturn(List.of(e));
-
-        int repaired = service.repairProcessedRefunds();
-        assertEquals(1, repaired);
-        verify(entityManager).refresh(payment);
-
-        ReflectionTestUtils.setField(service, "refunds", null);
-        assertThrows(IllegalStateException.class, () -> service.repairProcessedRefunds());
+    @Test void partialRefundReducesUnpaidRoyaltyProportionally() {
+        service.adjust(payment,new BigDecimal("50.00"),"r1");
+        money("50",earning.getGrossAmount()); money("10",earning.getPlatformCommission()); money("40",earning.getNetInstructorEarning());
+        assertEquals("unpaid",earning.getPayoutStatus()); verify(locks).lockStudent(8); verify(earnings).save(earning);
+        verify(audit).record(eq("royalty-adjustment-r1"),eq("royalty.refund"),argThat(m -> new BigDecimal("40.00").equals(m.get("refundedRoyalty"))));
+    }
+    @Test void fullUnpaidRefundMarksEarningRefunded() {
+        service.adjust(payment,new BigDecimal("100.00"),"r1");
+        money("0",earning.getNetInstructorEarning()); assertEquals("refunded",earning.getPayoutStatus());
+        verify(audit,never()).record(eq("royalty-debt-r1"),anyString(),anyMap());
+    }
+    @ParameterizedTest @ValueSource(strings={"paid","disputed_paid","refunded_paid"})
+    void paidRoyaltyCreatesDebt(String status) {
+        earning.setPayoutStatus(status); service.adjust(payment,new BigDecimal("50.00"),"r1");
+        assertEquals("paid",earning.getPayoutStatus()); money("40",earning.getNetInstructorEarning());
+        verify(audit).record(eq("royalty-debt-r1"),eq("royalty.debt"),argThat(m -> new BigDecimal("40.00").equals(m.get("amount"))));
+    }
+    @Test void fullPaidRefundMarksEarningRefundedPaid() {
+        earning.setPayoutStatus("paid"); service.adjust(payment,new BigDecimal("100.00"),"r1");
+        assertEquals("refunded_paid",earning.getPayoutStatus()); money("0",earning.getNetInstructorEarning());
+    }
+    @Test void haltedUnpaidEarningRemainsHaltedWithoutMatchingSettlement() {
+        earning.setPayoutStatus("halted");
+        when(audit.list("payout.settled")).thenReturn(List.of(Map.of("earningIds","invalid"),Map.of("earningIds",List.of("4",99))));
+        service.adjust(payment,new BigDecimal("50.00"),"r1"); assertEquals("halted",earning.getPayoutStatus());
+    }
+    @Test void haltedPreviouslySettledEarningCreatesDebt() {
+        earning.setPayoutStatus("halted");
+        when(audit.list("payout.settled")).thenReturn(List.of(Map.of("earningIds",List.of(4))));
+        service.adjust(payment,new BigDecimal("50.00"),"r1"); assertEquals("paid",earning.getPayoutStatus());
+        verify(audit).record(eq("royalty-debt-r1"),eq("royalty.debt"),anyMap());
+    }
+    @Test void missingFeeAndWalletAreTreatedAsZero() {
+        payment.setPlatformFee(null); payment.setWalletAmountUsed(null);
+        service.adjust(payment,BigDecimal.TEN,"r1");
+        money("70",earning.getNetInstructorEarning()); money("0",earning.getPlatformCommission());
+    }
+    @Test void debtCountsOnlyMatchingInstructorAndNeverBecomesNegative() {
+        when(audit.list("royalty.debt")).thenReturn(List.of(Map.of("instructorId",8,"amount","70"),Map.of("instructorId",9,"amount","1000")));
+        when(audit.list("royalty.recovered")).thenReturn(List.of(Map.of("instructorId",8,"amount","20"),Map.of("instructorId",9,"amount","1")));
+        money("50",service.debt(8));
+        when(audit.list("royalty.recovered")).thenReturn(List.of(Map.of("instructorId",8,"amount","100")));
+        money("0",service.debt(8));
+    }
+    @Test void recoveryRecordsOnlyPositiveAmount() {
+        service.recovered(8,"p1",BigDecimal.ZERO); service.recovered(8,"p1",BigDecimal.ONE.negate());
+        verifyNoInteractions(audit);
+        service.recovered(8,"p1",BigDecimal.TEN);
+        verify(audit).record("royalty-recovered-p1","royalty.recovered",Map.of("instructorId",8,"reference","p1","amount",BigDecimal.TEN));
+    }
+    @Test void repairRequiresDependencies() {
+        assertThrows(IllegalStateException.class,service::repairProcessedRefunds);
+        ReflectionTestUtils.setField(service,"refunds",mock(RefundRepository.class));
+        assertThrows(IllegalStateException.class,service::repairProcessedRefunds);
+    }
+    @Test void repairAdjustsOnlyProcessedUnjournaledRefundsWithEarnings() {
+        RefundRepository refunds=mock(RefundRepository.class); EntityManager em=mock(EntityManager.class);
+        ReflectionTestUtils.setField(service,"refunds",refunds); ReflectionTestUtils.setField(service,"entityManager",em);
+        Refund pending=new Refund(payment,"pending",BigDecimal.TEN,"pending","test");
+        Refund done=new Refund(payment,"done",BigDecimal.TEN,"processed","test");
+        Refund fresh=new Refund(payment,"fresh",BigDecimal.TEN,"processed","test");
+        Payment noEarnings=new Payment(); noEarnings.setId(99);
+        Refund absent=new Refund(noEarnings,"absent",BigDecimal.TEN,"processed","test");
+        when(refunds.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(pending,done,absent,fresh));
+        when(audit.exists("royalty-adjustment-done")).thenReturn(true);
+        when(em.find(Payment.class,3,LockModeType.PESSIMISTIC_WRITE)).thenReturn(payment);
+        when(em.find(Payment.class,99,LockModeType.PESSIMISTIC_WRITE)).thenReturn(noEarnings);
+        when(earnings.findByPaymentId(99)).thenReturn(List.of());
+        assertEquals(1,service.repairProcessedRefunds()); money("72",earning.getNetInstructorEarning());
+        verify(em).refresh(payment); verify(earnings).save(earning);
+        verify(audit).record(eq("royalty-adjustment-fresh"),eq("royalty.refund"),anyMap());
     }
 }

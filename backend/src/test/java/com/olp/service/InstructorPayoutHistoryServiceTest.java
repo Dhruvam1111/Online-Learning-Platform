@@ -1,308 +1,154 @@
 package com.olp.service;
 
-import com.olp.dto.PayoutDetailResponse;
-import com.olp.dto.PayoutHistoryResponse;
-import com.olp.dto.PayoutStatusSummaryDto;
-import com.olp.entity.Course;
-import com.olp.entity.InstructorEarning;
-import com.olp.entity.InstructorPayout;
-import com.olp.entity.Payment;
-import com.olp.entity.User;
-import com.olp.entity.WebhookEvent;
+import com.olp.entity.*;
+import com.olp.repository.*;
 import com.olp.exception.ResourceNotFoundException;
-import com.olp.repository.InstructorEarningRepository;
-import com.olp.repository.InstructorPayoutRepository;
-import com.olp.repository.UserRepository;
-import com.olp.repository.WebhookEventRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.authentication.TestingAuthenticationToken;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-
+import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class InstructorPayoutHistoryServiceTest {
+    private final InstructorPayoutRepository payouts = mock(InstructorPayoutRepository.class);
+    private final InstructorEarningRepository earnings = mock(InstructorEarningRepository.class);
+    private final WebhookEventRepository webhooks = mock(WebhookEventRepository.class);
+    private final PaymentAuditService audit = mock(PaymentAuditService.class);
+    private final UserRepository users = mock(UserRepository.class);
+    private final InstructorPayoutHistoryService service = new InstructorPayoutHistoryService(payouts, earnings, webhooks, audit, users);
+    private final User instructor = new User("Teacher", "teacher@example.com", "hash", "instructor", "active");
+    private final LocalDateTime date = LocalDateTime.of(2026, 1, 10, 12, 0);
 
-    @Mock private InstructorPayoutRepository payoutRepository;
-    @Mock private InstructorEarningRepository earningRepository;
-    @Mock private WebhookEventRepository webhookEventRepository;
-    @Mock private PaymentAuditService paymentAuditService;
-    @Mock private UserRepository userRepository;
-
-    private InstructorPayoutHistoryService service;
-    private User instructor;
-    private User admin;
-    private User student;
-    private Course course;
-
-    @BeforeEach
-    void setUp() {
-        service = new InstructorPayoutHistoryService(
-                payoutRepository, earningRepository, webhookEventRepository, paymentAuditService, userRepository);
-        instructor = new User("Dr. Knuth", "knuth@olp.test", "hash", "instructor");
+    @BeforeEach void setup() {
         instructor.setId(7);
-        admin = new User("Admin", "admin@olp.test", "hash", "admin");
-        admin.setId(1);
-        student = new User("Student", "student@olp.test", "hash", "student");
-        student.setId(20);
-        course = new Course(instructor, "Graph Algorithms", "Desc", (com.olp.entity.CourseStatus) null);
-        course.setId(40);
+        when(payouts.save(any(InstructorPayout.class))).thenAnswer(i -> i.getArgument(0));
     }
-
-    private InstructorEarning earning(Integer id, String payoutStatus, String paymentStatus, String net) {
-        Payment p = new Payment();
-        p.setId(id + 100);
-        p.setOrderId("ORD-" + id);
-        p.setStatus(paymentStatus);
-        InstructorEarning e = new InstructorEarning(instructor, course, p,
-                new BigDecimal(net).add(new BigDecimal("50")), new BigDecimal("50"), new BigDecimal(net));
-        e.setId(id);
-        e.setPayoutStatus(payoutStatus);
-        e.setCreatedAt(LocalDateTime.of(2026, 11, 10, 12, 0));
-        return e;
-    }
-
-    private InstructorPayout payout(Integer id, String ref, String status, String amount, List<Integer> eIds, LocalDateTime date) {
+    private InstructorPayout payout(String reference, String status) {
         InstructorPayout p = new InstructorPayout();
-        p.setId(id);
-        p.setInstructor(instructor);
-        p.setGatewayReference(ref);
-        p.setStatus(status);
-        p.setAmount(new BigDecimal(amount));
-        p.setGrossRoyalty(new BigDecimal(amount));
-        p.setWithholdingAmount(BigDecimal.ZERO);
-        p.setRefundDebtRecovered(BigDecimal.ZERO);
-        p.setBankName("HDFC Bank");
-        p.setMaskedAccount("•••• 6789");
-        p.setEarningIdList(eIds);
-        p.setPayoutDate(date);
+        p.setInstructor(instructor); p.setGatewayReference(reference); p.setStatus(status);
+        p.setAmount(new BigDecimal("100.00")); p.setPayoutDate(date); p.setEarningIdList(List.of());
         return p;
     }
-
-    @Test
-    void resolveUser_andStaticStatusMappers_coverAllEventsAndStatuses() {
-        TestingAuthenticationToken unauth = new TestingAuthenticationToken("u", "p");
-        unauth.setAuthenticated(false);
-        assertThrows(AccessDeniedException.class, () -> service.resolveUser(null));
-        assertThrows(AccessDeniedException.class, () -> service.resolveUser(unauth));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken(instructor, null, List.of())));
-
-        when(userRepository.findByEmail("knuth@olp.test")).thenReturn(Optional.of(instructor));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken("knuth@olp.test", null, List.of())));
-
-        assertEquals("pending", InstructorPayoutHistoryService.mapWebhookEventToStatus("payout.pending"));
-        assertEquals("pending", InstructorPayoutHistoryService.mapWebhookEventToStatus("payout.processing"));
-        assertEquals("successful", InstructorPayoutHistoryService.mapWebhookEventToStatus("payout.successful"));
-        assertEquals("failed", InstructorPayoutHistoryService.mapWebhookEventToStatus("payout.failed"));
-        assertEquals("delayed", InstructorPayoutHistoryService.mapWebhookEventToStatus("payout.delayed"));
+    private InstructorEarning earning(String status) {
+        InstructorEarning e = new InstructorEarning(); e.setId(11); e.setInstructor(instructor);
+        e.setNetInstructorEarning(new BigDecimal("80.00")); e.setCreatedAt(date); e.setPayoutStatus(status);
+        return e;
+    }
+    @ParameterizedTest @CsvSource({"paid,successful", "settled,successful", "processing,pending", "unpaid,pending", "rejected,failed", "delayed,delayed", "disputed,held", "unknown,pending"})
+    void normalizesStatus(String input, String expected) {
+        assertEquals(expected, InstructorPayoutHistoryService.normalizeStatus(input));
+    }
+    @ParameterizedTest @CsvSource({"payout.pending,pending", "payout.processing,pending", "payout.successful,successful", "payout.failed,failed", "payout.delayed,delayed"})
+    void mapsWebhook(String input, String expected) {
+        assertEquals(expected, InstructorPayoutHistoryService.mapWebhookEventToStatus(input));
+    }
+    @Test void statusDefaultsAndInvalidWebhook() {
+        assertEquals("pending", InstructorPayoutHistoryService.normalizeStatus(null));
+        assertEquals("pending", InstructorPayoutHistoryService.normalizeStatus(" "));
         assertThrows(IllegalArgumentException.class, () -> InstructorPayoutHistoryService.mapWebhookEventToStatus(null));
         assertThrows(IllegalArgumentException.class, () -> InstructorPayoutHistoryService.mapWebhookEventToStatus("unknown"));
-
-        assertEquals("paid", InstructorPayoutHistoryService.mapCanonicalToEarningStatus("successful"));
-        assertEquals("failed", InstructorPayoutHistoryService.mapCanonicalToEarningStatus("failed"));
-        assertEquals("delayed", InstructorPayoutHistoryService.mapCanonicalToEarningStatus("delayed"));
-        assertEquals("halted", InstructorPayoutHistoryService.mapCanonicalToEarningStatus("held"));
-        assertEquals("processing", InstructorPayoutHistoryService.mapCanonicalToEarningStatus("pending"));
-
-        assertEquals("successful", InstructorPayoutHistoryService.normalizeStatus("settled"));
-        assertEquals("failed", InstructorPayoutHistoryService.normalizeStatus("reversed"));
-        assertEquals("delayed", InstructorPayoutHistoryService.normalizeStatus("delayed"));
-        assertEquals("held", InstructorPayoutHistoryService.normalizeStatus("disputed_paid"));
-        assertEquals("pending", InstructorPayoutHistoryService.normalizeStatus("  "));
-        assertEquals("pending", InstructorPayoutHistoryService.normalizeStatus("unmapped"));
     }
-
-    @Test
-    void recordAndWebhookSync_handleIdempotencyDisputeGuardsAndMonotonicTransitions() {
-        assertNull(service.recordSettledPayout(null, "REF", BigDecimal.TEN, BigDecimal.TEN,
-                BigDecimal.ZERO, BigDecimal.ZERO, "HDFC", "HDFC0001234", "•••• 1234", List.of(1)));
-        assertNull(service.recordSettledPayout(instructor, " ", BigDecimal.TEN, BigDecimal.TEN,
-                BigDecimal.ZERO, BigDecimal.ZERO, "HDFC", "HDFC0001234", "•••• 1234", List.of(1)));
-
-        InstructorPayout existing = payout(1, "REF-1", "successful", "500.00", List.of(1), LocalDateTime.now());
-        when(payoutRepository.findByGatewayReference("REF-1")).thenReturn(Optional.of(existing));
-        assertSame(existing, service.recordSettledPayout(instructor, "REF-1", BigDecimal.TEN, BigDecimal.TEN,
-                BigDecimal.ZERO, BigDecimal.ZERO, "HDFC", "HDFC0001234", "•••• 1234", List.of(1)));
-
-        when(payoutRepository.findByGatewayReference("  REF-NEW ")).thenReturn(Optional.empty());
-        when(payoutRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        InstructorPayout created = service.recordSettledPayout(instructor, "  REF-NEW ", new BigDecimal("450.555"),
-                new BigDecimal("500"), new BigDecimal("49.445"), BigDecimal.ZERO, "HDFC", "HDFC0001234", "•••• 1234", List.of(1, 2));
-        assertEquals("REF-NEW", created.getGatewayReference());
-        assertEquals(new BigDecimal("450.56"), created.getAmount());
-        assertEquals("successful", created.getStatus());
-
-        // Webhook update rejects unknown reference, active dispute, and monotonic downgrades
-        when(payoutRepository.findByGatewayReferenceForUpdate("MISSING")).thenReturn(Optional.empty());
-        assertThrows(IllegalArgumentException.class,
-                () -> service.applyPayoutWebhookByReference("MISSING", "payout.successful", "evt-0", null));
-
-        InstructorPayout disputed = payout(2, "REF-HOLD", "held", "300", List.of(), LocalDateTime.now());
-        disputed.setDisputeActive(true);
-        when(payoutRepository.findByGatewayReferenceForUpdate("REF-HOLD")).thenReturn(Optional.of(disputed));
-        assertThrows(IllegalStateException.class,
-                () -> service.applyPayoutWebhookByReference("REF-HOLD", "payout.successful", "evt-1", null));
-
-        // Monotonic guard preserves successful status when late pending webhook arrives
-        when(payoutRepository.findByGatewayReferenceForUpdate("REF-1")).thenReturn(Optional.of(existing));
-        service.applyPayoutWebhookByReference("REF-1", "payout.pending", "evt-late", "delayed");
-        assertEquals("successful", existing.getStatus());
-
-        // Pending payout transitions to delayed and updates linked earnings (except refunded/held)
-        InstructorPayout pending = payout(3, "REF-PEND", "pending", "400", List.of(10, 11), LocalDateTime.now());
-        InstructorEarning eNormal = earning(10, "processing", "success", "400");
-        InstructorEarning eRefunded = earning(11, "refunded", "refunded", "200");
-        when(payoutRepository.findByGatewayReferenceForUpdate("REF-PEND")).thenReturn(Optional.of(pending));
-        when(earningRepository.findAllById(List.of(10, 11))).thenReturn(List.of(eNormal, eRefunded));
-        service.applyPayoutWebhookByReference("REF-PEND", "payout.delayed", "evt-2", "Bank holiday");
-        assertEquals("delayed", pending.getStatus());
-        assertEquals("Bank holiday", pending.getStatusReason());
-        assertEquals("delayed", eNormal.getPayoutStatus());
-        assertEquals("refunded", eRefunded.getPayoutStatus());
-
-        // syncPayoutWebhookForEarning creates synthetic payout when none exists
-        Payment p = new Payment();
-        p.setOrderId("ORD-20");
-        p.setCurrency("INR");
-        InstructorEarning e20 = earning(20, "unpaid", "success", "600");
-        when(earningRepository.findById(20)).thenReturn(Optional.of(e20));
-        when(payoutRepository.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of());
-        service.syncPayoutWebhookForEarning(p, 20, null, "payout.successful", "evt-3", null);
-        verify(payoutRepository, atLeastOnce()).save(argThat(saved ->
-                "PAYOUT-ORD-20-E20".equals(saved.getGatewayReference()) && "successful".equals(saved.getStatus())));
+    @Test void resolvesAuthenticatedPrincipalAndEmail() {
+        Authentication auth = mock(Authentication.class);
+        assertThrows(AccessDeniedException.class, () -> service.resolveUser(null));
+        assertThrows(AccessDeniedException.class, () -> service.resolveUser(auth));
+        when(auth.isAuthenticated()).thenReturn(true);
+        when(auth.getPrincipal()).thenReturn(instructor);
+        assertSame(instructor, service.resolveUser(auth));
+        when(auth.getPrincipal()).thenReturn("teacher@example.com");
+        when(auth.getName()).thenReturn("teacher@example.com");
+        assertThrows(AccessDeniedException.class, () -> service.resolveUser(auth));
+        when(users.findByEmail("teacher@example.com")).thenReturn(Optional.of(instructor));
+        assertSame(instructor, service.resolveUser(auth));
     }
-
-    @Test
-    void disputeAndAdminHoldStates_holdAndRestorePriorStatusesCleanly() {
-        Payment disputedPayment = new Payment();
-        disputedPayment.setId(500);
-        disputedPayment.setOrderId("ORD-500");
-        disputedPayment.setStatus("disputed");
-
-        InstructorEarning e = earning(50, "paid", "disputed", "700");
-        e.setPayment(disputedPayment);
-        InstructorPayout p = payout(5, "REF-5", "successful", "700", List.of(50), LocalDateTime.now());
-
-        when(earningRepository.findByPaymentId(500)).thenReturn(List.of(e));
-        when(payoutRepository.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(p));
-
-        service.applyDisputeState(disputedPayment, true, null, "evt-disp-1", "  Chargeback filed  ");
-        assertEquals("held", p.getStatus());
-        assertEquals("successful", p.getPreHoldStatus());
-        assertTrue(p.getDisputeActive());
-        assertEquals("Chargeback filed", p.getDisputeReason());
-
-        // Resolve won after underlying earning cleared restores preHoldStatus ("successful")
-        e.setPayoutStatus("paid");
-        disputedPayment.setStatus("success");
-        when(earningRepository.findAllById(List.of(50))).thenReturn(List.of(e));
-        service.applyDisputeState(disputedPayment, false, "won", "evt-disp-2", null);
-        assertFalse(p.getDisputeActive());
-        assertEquals("successful", p.getStatus());
-        assertNull(p.getPreHoldStatus());
-
-        // Admin hold & release
-        service.applyAdminHoldState(e, true, "Audit review");
-        assertEquals("held", p.getStatus());
-        assertEquals("Audit review", p.getDisputeReason());
-
-        service.applyAdminHoldState(e, false, "Audit passed");
-        assertFalse(p.getDisputeActive());
-        assertEquals("successful", p.getStatus());
-        assertEquals("Hold released: Audit passed", p.getStatusReason());
+    @Test void recordsSettlementAndReusesExistingRecord() {
+        var p = service.recordSettledPayout(instructor, "ref", new BigDecimal("80.126"), new BigDecimal("100"), new BigDecimal("10"), new BigDecimal("9.874"), "Bank", "IFSC", "1234", List.of(11));
+        assertEquals(new BigDecimal("80.13"), p.getAmount());
+        assertEquals("successful", p.getStatus()); assertEquals(List.of(11), p.getEarningIdList());
+        assertNotNull(p.getSettledAt());
+        when(payouts.findByGatewayReference("ref")).thenReturn(Optional.of(p));
+        assertSame(p, service.recordSettledPayout(instructor,"ref",null,null,null,null,null,null,null,null));
+        assertNull(service.recordSettledPayout(null,"ref",null,null,null,null,null,null,null,null));
+        assertNull(service.recordSettledPayout(instructor,null,null,null,null,null,null,null,null,null));
+        assertNull(service.recordSettledPayout(instructor," ",null,null,null,null,null,null,null,null));
+        verify(payouts, times(1)).save(any(InstructorPayout.class));
     }
-
-    @Test
-    void getPayoutHistorySummaryAndDetail_reconcileThreeSourcesFilterPaginateAndBuildTimeline() {
-        assertThrows(AccessDeniedException.class,
-                () -> service.getPayoutHistory(student, null, "ALL", null, null, null, 0, 20));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getPayoutHistory(instructor, null, "ALL", null, null, null, -1, 20));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getPayoutHistory(instructor, null, "INVALID", null, null, null, 0, 20));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getPayoutHistory(instructor, null, "ALL", "2026-11-20", "2026-11-01", null, 0, 20));
-        assertThrows(AccessDeniedException.class,
-                () -> service.getPayoutHistory(instructor, 99, "ALL", null, null, null, 0, 20));
-
-        // 1) Persisted payout record (successful)
-        InstructorEarning e1 = earning(1, "paid", "success", "500.00");
-        InstructorPayout rec1 = payout(101, "REF-101", "successful", "500.00", List.of(1),
-                LocalDateTime.of(2026, 11, 15, 10, 0));
-        // 2) Legacy audit settled row (failed, deduplicated ref)
-        Map<String, Object> legacyRow = Map.of(
-                "instructorId", 7,
-                "reference", "REF-LEG-2",
-                "amount", "300.00",
-                "status", "failed",
-                "bankName", "SBI",
-                "recordedAt", "2026-11-12T09:00:00"
-        );
-        // 3) Earning-level trackable row (halted -> overlay makes it held with admin hold reason)
-        InstructorEarning eHeld = earning(3, "halted", "success", "250.00");
-        eHeld.setCreatedAt(LocalDateTime.of(2026, 11, 14, 8, 0));
-
-        when(earningRepository.findByInstructorIdOrderByCreatedAtDesc(7)).thenReturn(List.of(e1, eHeld));
-        when(payoutRepository.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(rec1));
-        when(paymentAuditService.list("payout.settled")).thenReturn(List.of(legacyRow));
-        when(paymentAuditService.list("payout.hold")).thenReturn(List.of(
-                Map.of("earningId", 3, "reason", "Compliance hold reason")
-        ));
-
-        InstructorEarningRepository.EarningsTotals totals = mock(InstructorEarningRepository.EarningsTotals.class);
-        when(totals.getUnpaid()).thenReturn(new BigDecimal("150.00"));
-        when(earningRepository.summarize(7)).thenReturn(totals);
-
-        PayoutHistoryResponse full = service.getPayoutHistory(
-                instructor, null, "ALL", "2026-11-01", "2026-11-30", null, 0, 10);
-        assertEquals(3L, full.getTotalElements());
-        assertEquals(3L, full.getSummary().getTotalPayoutsCount());
-        assertEquals(1L, full.getSummary().getSuccessfulCount());
-        assertEquals(1L, full.getSummary().getFailedCount());
-        assertEquals(1L, full.getSummary().getHeldCount());
-        assertEquals(new BigDecimal("500.00"), full.getSummary().getSuccessfulAmount());
-        assertEquals(new BigDecimal("250.00"), full.getSummary().getHeldAmount());
-        assertEquals(new BigDecimal("150.00"), full.getSummary().getAvailableUnpaidBalance());
-
-        // Search filter + status summary
-        PayoutHistoryResponse searchFiltered = service.getPayoutHistory(
-                instructor, null, "ALL", null, null, "Compliance", 0, 10);
-        assertEquals(1L, searchFiltered.getTotalElements());
-        assertEquals("held", searchFiltered.getPayouts().get(0).getStatus());
-
-        PayoutStatusSummaryDto summary = service.getPayoutStatusSummary(instructor, null);
-        assertEquals(3L, summary.getTotalPayoutsCount());
-
-        // Detail & Timeline for REF-101
-        when(earningRepository.findAllById(any())).thenReturn(List.of(e1));
-        WebhookEvent ev1 = new WebhookEvent("REF-101", "payout.settled", "{\"reference\":\"REF-101\"}");
-        ev1.setProcessedAt(LocalDateTime.of(2026, 11, 15, 9, 55));
-        WebhookEvent ev2 = new WebhookEvent("evt-cb", "chargeback.resolved", "{\"orderId\":\"ORD-1\",\"outcome\":\"won\"}");
-        ev2.setProcessedAt(LocalDateTime.of(2026, 11, 15, 10, 5));
-        when(webhookEventRepository.findByEventTypeInOrderByProcessedAtDesc(any())).thenReturn(List.of(ev2, ev1));
-
-        PayoutDetailResponse detail = service.getPayoutDetail(instructor, "REF-101");
-        assertEquals("REF-101", detail.getPayout().getGatewayReference());
-        assertEquals(2, detail.getTimeline().size());
-        assertEquals("successful", detail.getTimeline().get(1).getMappedStatus());
-
-        // Non-owner detail check returns 403 when owned by someone else, 404 when non-existent
-        when(payoutRepository.findByGatewayReference("OTHER-REF")).thenReturn(Optional.of(rec1));
-        assertThrows(AccessDeniedException.class, () -> service.getPayoutDetail(instructor, "OTHER-REF"));
-        when(payoutRepository.findByGatewayReference("NONE-REF")).thenReturn(Optional.empty());
-        assertThrows(ResourceNotFoundException.class, () -> service.getPayoutDetail(instructor, "NONE-REF"));
+    @Test void webhookUpdatesPayoutAndLinkedEarning() {
+        var p = payout("ref", "pending"); p.setEarningIdList(List.of(11));
+        var e = earning("unpaid");
+        when(payouts.findByGatewayReferenceForUpdate("ref")).thenReturn(Optional.of(p));
+        when(earnings.findAllById(List.of(11))).thenReturn(List.of(e));
+        service.applyPayoutWebhookByReference("ref","payout.failed","evt1"," failed ");
+        assertEquals("failed",p.getStatus()); assertEquals("failed",p.getStatusReason()); assertEquals("failed",e.getPayoutStatus());
+        service.applyPayoutWebhookByReference("ref","payout.successful","evt2",null);
+        assertEquals("successful",p.getStatus()); assertEquals("paid",e.getPayoutStatus()); assertNull(p.getStatusReason()); assertNotNull(p.getSettledAt());
+        service.applyPayoutWebhookByReference("ref","payout.pending","evt3",null);
+        assertEquals("successful",p.getStatus()); assertEquals("evt2",p.getLastWebhookEventId());
+        verify(payouts,times(2)).save(p); verify(earnings,times(2)).save(e);
+    }
+    @Test void rejectsUnknownAndHeldPayouts() {
+        assertThrows(IllegalArgumentException.class, () -> service.applyPayoutWebhookByReference("missing","payout.failed","e",null));
+        var p = payout("ref","held"); p.setDisputeActive(true);
+        when(payouts.findByGatewayReferenceForUpdate("ref")).thenReturn(Optional.of(p));
+        assertThrows(IllegalStateException.class, () -> service.applyPayoutWebhookByReference("ref","payout.successful","e",null));
+        verify(payouts,never()).save(any(InstructorPayout.class));
+    }
+    @Test void syncCreatesPayoutForEarning() {
+        var e = earning("unpaid"); when(earnings.findById(11)).thenReturn(Optional.of(e));
+        service.syncPayoutWebhookForEarning(null,99,null,"payout.failed","e",null);
+        service.syncPayoutWebhookForEarning(null,11," ref ","payout.delayed","e"," bank delay ");
+        var captor = org.mockito.ArgumentCaptor.forClass(InstructorPayout.class);
+        verify(payouts).save(captor.capture()); var p=captor.getValue();
+        assertEquals("ref",p.getGatewayReference()); assertEquals("delayed",p.getStatus());
+        assertEquals("bank delay",p.getStatusReason()); assertEquals(new BigDecimal("80.00"),p.getAmount());
+    }
+    @Test void adminHoldAndReleaseRestoreStatus() {
+        var e=earning("unpaid"); var p=payout("ref","pending"); p.setEarningIdList(List.of(11));
+        when(payouts.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(p));
+        when(earnings.findAllById(List.of(11))).thenReturn(List.of(e));
+        service.applyAdminHoldState(e,true," review ");
+        assertEquals("held",p.getStatus()); assertEquals("pending",p.getPreHoldStatus()); assertEquals("review",p.getDisputeReason());
+        service.applyAdminHoldState(e,false," cleared ");
+        assertEquals("pending",p.getStatus()); assertFalse(p.getDisputeActive()); assertEquals("Hold released: cleared",p.getStatusReason());
+    }
+    @Test void disputeOpenedAndWonRestoresPriorStatus() {
+        var e=earning("paid"); var p=payout("ref","successful"); p.setEarningIdList(List.of(11));
+        Payment payment=new Payment(); payment.setId(9);
+        when(earnings.findByPaymentId(9)).thenReturn(List.of(e));
+        when(payouts.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(p));
+        when(earnings.findAllById(List.of(11))).thenReturn(List.of(e));
+        service.applyDisputeState(payment,true,null,"evt1","chargeback");
+        assertEquals("held",p.getStatus()); assertTrue(p.getDisputeActive());
+        service.applyDisputeState(payment,false,"won","evt2",null);
+        assertEquals("successful",p.getStatus()); assertFalse(p.getDisputeActive()); assertNull(p.getHeldAt());
+    }
+    @Test void historyAggregatesStatusesAndAppliesFilters() {
+        var held=payout("hold-1","pending"); held.setDisputeActive(true);
+        when(payouts.findByInstructorIdOrderByPayoutDateDesc(7)).thenReturn(List.of(payout("ok-1","successful"), payout("fail-1","failed"), payout("delay-1","delayed"), payout("pending-1","pending"), held));
+        var summary=service.getPayoutStatusSummary(instructor,null);
+        assertEquals(5,summary.getTotalPayoutsCount()); assertEquals(1,summary.getHeldCount());
+        assertEquals(1,summary.getSuccessfulCount()); assertEquals(1,summary.getFailedCount()); assertEquals(1,summary.getDelayedCount()); assertEquals(1,summary.getPendingCount());
+        assertEquals(new BigDecimal("100.00"),summary.getSuccessfulAmount());
+        var result=service.getPayoutHistory(instructor,null,"successful","2026-01-01","2026-01-31","OK",0,10);
+        assertEquals(1,result.getTotalElements()); assertEquals("ok-1",result.getPayouts().get(0).getGatewayReference());
+        assertEquals(0,service.getPayoutHistory(instructor,null,null,"2026-02-01",null,null,0,10).getTotalElements());
+        assertEquals(0,service.getPayoutHistory(instructor,null,null,null,null,null,9,1).getPayouts().size());
+        var detail=service.getPayoutDetail(instructor," OK-1 "); assertEquals("ok-1",detail.getPayout().getGatewayReference()); assertTrue(detail.getTimeline().isEmpty());
+        assertThrows(ResourceNotFoundException.class, () -> service.getPayoutDetail(instructor,"missing"));
+    }
+    @Test void historyValidatesAccessAndFilters() {
+        assertThrows(AccessDeniedException.class, () -> service.getPayoutStatusSummary(null,null));
+        assertThrows(AccessDeniedException.class, () -> service.getPayoutStatusSummary(instructor,99));
+        assertThrows(IllegalArgumentException.class, () -> service.getPayoutHistory(instructor,null,null,null,null,null,-1,10));
+        assertThrows(IllegalArgumentException.class, () -> service.getPayoutHistory(instructor,null,null,null,null,null,0,201));
+        assertThrows(IllegalArgumentException.class, () -> service.getPayoutHistory(instructor,null,"bad",null,null,null,0,10));
+        assertThrows(IllegalArgumentException.class, () -> service.getPayoutHistory(instructor,null,null,"bad",null,null,0,10));
+        assertThrows(IllegalArgumentException.class, () -> service.getPayoutHistory(instructor,null,null,"2026-02-01","2026-01-01",null,0,10));
+        assertThrows(IllegalArgumentException.class, () -> service.getPayoutDetail(instructor," "));
     }
 }

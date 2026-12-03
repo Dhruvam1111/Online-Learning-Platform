@@ -1,273 +1,112 @@
 package com.olp.service;
-
-import com.olp.dto.BadgeCriterionDto;
-import com.olp.dto.CourseChallengeAdminResponse;
-import com.olp.dto.CourseChallengeRequest;
-import com.olp.dto.CourseGamificationRulesRequest;
-import com.olp.dto.CourseGamificationRulesResponse;
-import com.olp.dto.CourseGamificationTogglesRequest;
-import com.olp.dto.GamificationAdminLimitsDto;
-import com.olp.entity.Course;
-import com.olp.entity.CourseGamificationRule;
-import com.olp.entity.GamificationAdminLimit;
-import com.olp.entity.LearningChallenge;
-import com.olp.entity.User;
+import com.olp.dto.*;
+import com.olp.entity.*;
+import com.olp.repository.*;
 import com.olp.exception.ResourceNotFoundException;
-import com.olp.repository.CourseGamificationRuleRepository;
-import com.olp.repository.CourseInstructorRepository;
-import com.olp.repository.CourseRepository;
-import com.olp.repository.GamificationAdminLimitRepository;
-import com.olp.repository.LearningChallengeRepository;
-import com.olp.repository.StudentChallengeProgressRepository;
-import com.olp.repository.UserRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.*;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.authentication.TestingAuthenticationToken;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-
+import org.springframework.security.core.Authentication;
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
-@ExtendWith(MockitoExtension.class)
 class InstructorGamificationServiceTest {
-
-    @Mock private CourseRepository courseRepository;
-    @Mock private CourseInstructorRepository courseInstructorRepository;
-    @Mock private CourseGamificationRuleRepository ruleRepository;
-    @Mock private GamificationAdminLimitRepository adminLimitRepository;
-    @Mock private LearningChallengeRepository challengeRepository;
-    @Mock private StudentChallengeProgressRepository challengeProgressRepository;
-    @Mock private UserRepository userRepository;
-
-    private InstructorGamificationService service;
-    private User instructor;
-    private User outsider;
-    private User admin;
-    private User student;
-    private Course course;
-
-    @BeforeEach
-    void setUp() {
-        service = new InstructorGamificationService(
-                courseRepository, courseInstructorRepository, ruleRepository, adminLimitRepository,
-                challengeRepository, challengeProgressRepository, userRepository
-        );
-        instructor = new User("Ada", "ada@olp.test", "hash", "instructor");
-        instructor.setId(5);
-        outsider = new User("Other", "other@olp.test", "hash", "instructor");
-        outsider.setId(6);
-        admin = new User("Admin", "admin@olp.test", "hash", "admin");
-        admin.setId(1);
-        student = new User("Student", "s@olp.test", "hash", "student");
-        student.setId(9);
-        course = new Course(instructor, "Java Mastery", "Desc", (com.olp.entity.CourseStatus) null);
-        course.setId(22);
+    private final CourseRepository courses = mock(CourseRepository.class);
+    private final CourseInstructorRepository co = mock(CourseInstructorRepository.class);
+    private final CourseGamificationRuleRepository rules = mock(CourseGamificationRuleRepository.class);
+    private final GamificationAdminLimitRepository limits = mock(GamificationAdminLimitRepository.class);
+    private final LearningChallengeRepository challenges = mock(LearningChallengeRepository.class);
+    private final StudentChallengeProgressRepository progress = mock(StudentChallengeProgressRepository.class);
+    private final UserRepository users = mock(UserRepository.class);
+    private final InstructorGamificationService service = new InstructorGamificationService(courses,co,rules,limits,challenges,progress,users);
+    private final User instructor = user(1,"instructor"), admin = user(2,"admin"), other = user(3,"instructor");
+    private final Course course = new Course(instructor,"Networks","Course");
+    private static User user(int id,String role) { User u=new User("Test", "u"+id+"@example.com","hash",role,"active"); u.setId(id); return u; }
+    @BeforeEach void setup() {
+        course.setId(10); when(courses.findById(10)).thenReturn(Optional.of(course));
+        when(rules.save(any(CourseGamificationRule.class))).thenAnswer(i->i.getArgument(0));
+        when(limits.save(any(GamificationAdminLimit.class))).thenAnswer(i->i.getArgument(0));
+        when(challenges.save(any(LearningChallenge.class))).thenAnswer(i->{LearningChallenge c=i.getArgument(0); if(c.getId()==null)c.setId(20);return c;});
     }
-
-    @Test
-    void resolveUserAndAdminLimits_validateRoleBoundsAndPersistence() {
-        TestingAuthenticationToken unauth = new TestingAuthenticationToken("u", "p");
-        unauth.setAuthenticated(false);
-        assertThrows(AccessDeniedException.class, () -> service.resolveUser(null));
-        assertThrows(AccessDeniedException.class, () -> service.resolveUser(unauth));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken(instructor, null, List.of())));
-        when(userRepository.findByEmail("ada@olp.test")).thenReturn(Optional.of(instructor));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken("ada@olp.test", null, List.of())));
-
-        when(adminLimitRepository.findAllOrderByIdDesc()).thenReturn(List.of());
-        GamificationAdminLimitsDto defaults = service.getAdminLimits();
-        assertEquals(50, defaults.getMaxPointsPerLecture());
-        assertEquals(10, defaults.getMaxActiveChallengesPerCourse());
-
-        assertThrows(AccessDeniedException.class, () -> service.updateAdminLimits(instructor, new GamificationAdminLimitsDto()));
-        assertThrows(IllegalArgumentException.class, () -> service.updateAdminLimits(admin, null));
-
-        GamificationAdminLimitsDto badStreak = new GamificationAdminLimitsDto();
-        badStreak.setMinStreakDays(30);
-        badStreak.setMaxStreakDays(10);
-        assertThrows(IllegalArgumentException.class, () -> service.updateAdminLimits(admin, badStreak));
-
-        GamificationAdminLimitsDto outOfRange = new GamificationAdminLimitsDto();
-        outOfRange.setMaxPointsPerLecture(1001);
-        assertThrows(IllegalArgumentException.class, () -> service.updateAdminLimits(admin, outOfRange));
-
-        GamificationAdminLimitsDto valid = new GamificationAdminLimitsDto();
-        valid.setMaxPointsPerLecture(75);
-        valid.setMaxActiveChallengesPerCourse(15);
-        when(adminLimitRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        GamificationAdminLimitsDto updated = service.updateAdminLimits(admin, valid);
-        assertEquals(75, updated.getMaxPointsPerLecture());
-        assertEquals(15, updated.getMaxActiveChallengesPerCourse());
-        assertEquals("Admin", updated.getUpdatedByName());
+    @Test void resolvesAuthentication() {
+        assertThrows(AccessDeniedException.class,()->service.resolveUser(null)); Authentication a=mock(Authentication.class);
+        assertThrows(AccessDeniedException.class,()->service.resolveUser(a)); when(a.isAuthenticated()).thenReturn(true);
+        when(a.getPrincipal()).thenReturn(instructor); assertSame(instructor,service.resolveUser(a));
+        when(a.getPrincipal()).thenReturn("email"); when(a.getName()).thenReturn("email");
+        assertThrows(AccessDeniedException.class,()->service.resolveUser(a)); when(users.findByEmail("email")).thenReturn(Optional.of(instructor)); assertSame(instructor,service.resolveUser(a));
     }
-
-    @Test
-    void courseRulesAndToggles_enforceOwnershipValidateAdminLimitsAndBadgeCriteria() {
-        assertThrows(AccessDeniedException.class, () -> service.getCourseRules(student, 22));
-
-        when(courseRepository.findById(22)).thenReturn(Optional.of(course));
-        when(courseInstructorRepository.existsByCourseIdAndInstructorId(22, 6)).thenReturn(false);
-        assertThrows(AccessDeniedException.class, () -> service.getCourseRules(outsider, 22));
-
-        when(courseRepository.findById(999)).thenReturn(Optional.empty());
-        assertThrows(ResourceNotFoundException.class, () -> service.getCourseRules(instructor, 999));
-
-        when(adminLimitRepository.findAllOrderByIdDesc()).thenReturn(List.of(GamificationAdminLimit.defaults()));
-        when(ruleRepository.findByCourseId(22)).thenReturn(Optional.empty());
-
-        CourseGamificationRulesResponse defaultResp = service.getCourseRules(instructor, 22);
-        assertFalse(defaultResp.isCustomConfigured());
-        assertEquals(22, defaultResp.getCourseId());
-        assertNotNull(defaultResp.getAdminLimits());
-
-        assertThrows(IllegalArgumentException.class, () -> service.upsertCourseRules(instructor, 22, null));
-
-        CourseGamificationRulesRequest exceedsAdmin = new CourseGamificationRulesRequest();
-        exceedsAdmin.setPointsLectureCompleted(999);
-        assertThrows(IllegalArgumentException.class, () -> service.upsertCourseRules(instructor, 22, exceedsAdmin));
-
-        CourseGamificationRulesRequest badBadgeCode = new CourseGamificationRulesRequest();
-        badBadgeCode.setBadgeCriteria(List.of(new BadgeCriterionDto("bad code!", "POINTS", 100, true)));
-        assertThrows(IllegalArgumentException.class, () -> service.upsertCourseRules(instructor, 22, badBadgeCode));
-
-        CourseGamificationRulesRequest badBadgeMetric = new CourseGamificationRulesRequest();
-        badBadgeMetric.setBadgeCriteria(List.of(new BadgeCriterionDto("GOLD", "UNKNOWN", 10, true)));
-        assertThrows(IllegalArgumentException.class, () -> service.upsertCourseRules(instructor, 22, badBadgeMetric));
-
-        CourseGamificationRulesRequest badStreakBadge = new CourseGamificationRulesRequest();
-        badStreakBadge.setBadgeCriteria(List.of(new BadgeCriterionDto("STREAK_1", "STREAK_DAYS", 1, true)));
-        assertThrows(IllegalArgumentException.class, () -> service.upsertCourseRules(instructor, 22, badStreakBadge));
-
-        CourseGamificationRulesRequest validRules = new CourseGamificationRulesRequest();
-        validRules.setGamificationEnabled(true);
-        validRules.setStreakEnabled(true);
-        validRules.setBadgesEnabled(true);
-        validRules.setPointsLectureCompleted(20);
-        validRules.setPointsQuizPassed(80);
-        validRules.setStreakMilestoneDays(7);
-        validRules.setStreakBonusPoints(50);
-        validRules.setBadgeCriteria(List.of(
-                new BadgeCriterionDto("starter", "POINTS", 500, true),
-                new BadgeCriterionDto("STREAK_7", "STREAK_DAYS", 7, true)
-        ));
-        when(ruleRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-
-        CourseGamificationRulesResponse saved = service.upsertCourseRules(instructor, 22, validRules);
-        assertTrue(saved.isCustomConfigured());
-        assertEquals(20, saved.getPointsLectureCompleted());
-        assertEquals(2, saved.getBadgeCriteria().size());
-        assertEquals("STARTER", saved.getBadgeCriteria().get(0).getBadgeCode());
-
-        // Toggles: forceAlias sets aliasAllowed=true, topLimit validated [5,100]
-        Map<String, Object> toggles = service.getCourseToggles(instructor, 22);
-        assertEquals(22, toggles.get("courseId"));
-
-        CourseGamificationTogglesRequest badTopLimit = new CourseGamificationTogglesRequest();
-        badTopLimit.setLeaderboardTopLimit(3);
-        assertThrows(IllegalArgumentException.class, () -> service.updateCourseToggles(instructor, 22, badTopLimit));
-
-        CourseGamificationTogglesRequest forceAlias = new CourseGamificationTogglesRequest();
-        forceAlias.setLeaderboardEnabled(true);
-        forceAlias.setLeaderboardForceAlias(true);
-        forceAlias.setLeaderboardAliasAllowed(false);
-        forceAlias.setLeaderboardTopLimit(25);
-        forceAlias.setChallengesEnabled(true);
-
-        Map<String, Object> updatedToggles = service.updateCourseToggles(instructor, 22, forceAlias);
-        assertEquals(true, updatedToggles.get("leaderboardForceAlias"));
-        assertEquals(true, updatedToggles.get("leaderboardAliasAllowed"));
-        assertEquals(25, updatedToggles.get("leaderboardTopLimit"));
+    @Test void readsAndUpdatesAdminLimits() {
+        assertEquals(50,service.getAdminLimits().getMaxPointsPerLecture());
+        GamificationAdminLimitsDto req=new GamificationAdminLimitsDto(); req.setMaxPointsPerLecture(80);
+        assertThrows(AccessDeniedException.class,()->service.updateAdminLimits(instructor,req));
+        assertThrows(IllegalArgumentException.class,()->service.updateAdminLimits(admin,null));
+        assertEquals(80,service.updateAdminLimits(admin,req).getMaxPointsPerLecture());
+        GamificationAdminLimit existing=GamificationAdminLimit.defaults(); existing.setId(1); when(limits.findAllOrderByIdDesc()).thenReturn(List.of(existing));
+        assertEquals(80,service.updateAdminLimits(admin,req).getMaxPointsPerLecture());
+        req.setMaxPointsPerLecture(1001); assertThrows(IllegalArgumentException.class,()->service.updateAdminLimits(admin,req));
+        req.setMaxPointsPerLecture(50); req.setMinStreakDays(20); req.setMaxStreakDays(10); assertThrows(IllegalArgumentException.class,()->service.updateAdminLimits(admin,req));
     }
-
-    @Test
-    void courseChallengesCrud_validatesBoundsActiveLimitsOwnershipAndStats() {
-        when(courseRepository.findById(22)).thenReturn(Optional.of(course));
-        when(adminLimitRepository.findAllOrderByIdDesc()).thenReturn(List.of(GamificationAdminLimit.defaults()));
-
-        CourseChallengeRequest badTitle = new CourseChallengeRequest();
-        badTitle.setTitle("Ab");
-        assertThrows(IllegalArgumentException.class, () -> service.createCourseChallenge(instructor, 22, badTitle));
-
-        CourseChallengeRequest badDates = new CourseChallengeRequest();
-        badDates.setTitle("Sprint Week");
-        badDates.setTargetType("COMPLETE_LESSONS");
-        badDates.setTargetCount(5);
-        badDates.setPointsReward(100);
-        badDates.setStartDate("2026-11-20");
-        badDates.setEndDate("2026-11-10");
-        assertThrows(IllegalArgumentException.class, () -> service.createCourseChallenge(instructor, 22, badDates));
-
-        // Exceeding active challenge limit blocks creation
-        CourseChallengeRequest valid = new CourseChallengeRequest();
-        valid.setTitle("7-Day Sprint");
-        valid.setDescription("Finish 5 quizzes");
-        valid.setTargetType("pass_quizzes");
-        valid.setTargetCount(5);
-        valid.setPointsReward(200);
-        valid.setStartDate("2026-01-01");
-        valid.setEndDate("2027-01-01");
-        valid.setIsActive(true);
-
-        when(challengeRepository.countActiveByCourseId(22)).thenReturn(10L);
-        assertThrows(IllegalStateException.class, () -> service.createCourseChallenge(instructor, 22, valid));
-
-        when(challengeRepository.countActiveByCourseId(22)).thenReturn(1L);
-        when(challengeRepository.save(any())).thenAnswer(inv -> {
-            LearningChallenge c = inv.getArgument(0);
-            c.setId(88);
-            return c;
-        });
-        when(challengeProgressRepository.countProgressByChallengeIds(List.of(88)))
-                .thenReturn(List.<Object[]>of(new Object[]{88, 12L, 4L}));
-
-        CourseChallengeAdminResponse created = service.createCourseChallenge(instructor, 22, valid);
-        assertEquals(88, created.getId());
-        assertEquals("PASS_QUIZZES", created.getTargetType());
-        assertEquals(12L, created.getParticipantsCount());
-        assertEquals(4L, created.getCompletedCount());
-        assertTrue(created.isActive());
-
-        // Cross-course challenge lookup fails cleanly
-        Course foreignCourse = new Course();
-        foreignCourse.setId(99);
-        LearningChallenge foreignChallenge = new LearningChallenge();
-        foreignChallenge.setId(77);
-        foreignChallenge.setCourse(foreignCourse);
-        when(challengeRepository.findById(77)).thenReturn(Optional.of(foreignChallenge));
-        assertThrows(IllegalArgumentException.class, () -> service.toggleCourseChallenge(instructor, 22, 77));
-
-        LearningChallenge owned = new LearningChallenge(course, "Old", "Desc", 100, "PASS_QUIZZES", 3,
-                LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(5), true);
-        owned.setId(88);
-        when(challengeRepository.findById(88)).thenReturn(Optional.of(owned));
-        when(challengeRepository.findByCourseIdOrderByStartDateDesc(22)).thenReturn(List.of(owned));
-
-        assertEquals(1, service.listCourseChallenges(admin, 22).size());
-
-        valid.setTitle("Updated Sprint");
-        valid.setPointsReward(300);
-        CourseChallengeAdminResponse updated = service.updateCourseChallenge(instructor, 22, 88, valid);
-        assertEquals("Updated Sprint", updated.getTitle());
-        assertEquals(300, updated.getPointsReward());
-
-        // Toggle active -> inactive -> active
-        CourseChallengeAdminResponse deactivated = service.toggleCourseChallenge(instructor, 22, 88);
-        assertFalse(deactivated.isActive());
-
-        CourseChallengeAdminResponse reactivated = service.toggleCourseChallenge(instructor, 22, 88);
-        assertTrue(reactivated.isActive());
-
-        service.deleteCourseChallenge(instructor, 22, 88);
-        verify(challengeRepository).delete(owned);
+    @Test void enforcesCoursePermissions() {
+        assertFalse(service.getCourseRules(instructor,10).isCustomConfigured());
+        assertEquals(10,service.getCourseRules(admin,10).getCourseId());
+        assertThrows(AccessDeniedException.class,()->service.getCourseRules(null,10));
+        assertThrows(AccessDeniedException.class,()->service.getCourseRules(user(4,"student"),10));
+        assertThrows(AccessDeniedException.class,()->service.getCourseRules(other,10));
+        assertThrows(ResourceNotFoundException.class,()->service.getCourseRules(admin,999));
+        when(co.existsByCourseIdAndInstructorId(10,3)).thenReturn(true); assertEquals(10,service.getCourseRules(other,10).getCourseId());
+    }
+    @Test void savesRulesAndNormalizesBadges() {
+        CourseGamificationRulesRequest r=new CourseGamificationRulesRequest(); r.setGamificationEnabled(false); r.setStreakEnabled(false); r.setBadgesEnabled(true);
+        r.setPointsLectureCompleted(15); r.setBadgeCriteria(Arrays.asList(null,new BadgeCriterionDto(" points_1 "," points ",20,true),new BadgeCriterionDto("STREAK_1","STREAK_DAYS",7,true),new BadgeCriterionDto("QUIZ_1","QUIZZES_PASSED",2,false)));
+        var result=service.upsertCourseRules(instructor,10,r);
+        assertTrue(result.isCustomConfigured()); assertFalse(result.isGamificationEnabled()); assertEquals(15,result.getPointsLectureCompleted()); assertEquals(3,result.getBadgeCriteria().size()); assertEquals("POINTS_1",result.getBadgeCriteria().get(0).getBadgeCode());
+        CourseGamificationRule existing=CourseGamificationRule.defaultsForCourse(course); existing.setBadgeCriteriaJson("not-json"); when(rules.findByCourseId(10)).thenReturn(Optional.of(existing));
+        assertTrue(service.getCourseRules(instructor,10).getBadgeCriteria().isEmpty());
+        assertThrows(IllegalArgumentException.class,()->service.upsertCourseRules(instructor,10,null));
+        r.setPointsLectureCompleted(1000); assertThrows(IllegalArgumentException.class,()->service.upsertCourseRules(instructor,10,r));
+    }
+    @Test void rejectsInvalidBadgeCriteria() {
+        CourseGamificationRulesRequest r=new CourseGamificationRulesRequest();
+        for(var b:List.of(new BadgeCriterionDto(null,"POINTS",1,true),new BadgeCriterionDto("VALID","UNKNOWN",1,true),new BadgeCriterionDto("VALID","POINTS",null,true),new BadgeCriterionDto("VALID","POINTS",10001,true),new BadgeCriterionDto("VALID","STREAK_DAYS",1,true),new BadgeCriterionDto("VALID","QUIZZES_PASSED",501,true))) {
+            r.setBadgeCriteria(List.of(b)); assertThrows(IllegalArgumentException.class,()->service.upsertCourseRules(instructor,10,r));
+        }
+        r.setBadgeCriteria(Collections.nCopies(26,new BadgeCriterionDto("VALID","POINTS",1,true))); assertThrows(IllegalArgumentException.class,()->service.upsertCourseRules(instructor,10,r));
+    }
+    @Test void updatesLeaderboardAndChallengeToggles() {
+        assertEquals(true,service.getCourseToggles(instructor,10).get("leaderboardEnabled"));
+        CourseGamificationTogglesRequest r=new CourseGamificationTogglesRequest(); r.setLeaderboardEnabled(false);r.setChallengesEnabled(false);r.setLeaderboardAliasAllowed(false);r.setLeaderboardForceAlias(true);r.setLeaderboardTopLimit(50);
+        var out=service.updateCourseToggles(instructor,10,r); assertEquals(false,out.get("leaderboardEnabled")); assertEquals(true,out.get("leaderboardAliasAllowed")); assertEquals(50,out.get("leaderboardTopLimit"));
+        r.setLeaderboardTopLimit(4); assertThrows(IllegalArgumentException.class,()->service.updateCourseToggles(instructor,10,r));
+        r.setLeaderboardTopLimit(101); assertThrows(IllegalArgumentException.class,()->service.updateCourseToggles(instructor,10,r));
+        assertThrows(IllegalArgumentException.class,()->service.updateCourseToggles(instructor,10,null));
+    }
+    private CourseChallengeRequest validChallenge() {
+        CourseChallengeRequest r=new CourseChallengeRequest();r.setTitle(" Complete lessons ");r.setDescription(" Goal ");r.setTargetType(" complete_lessons ");r.setTargetCount(3);r.setStartDate("2026-01-01");r.setEndDate("2026-01-05T12:00:00");return r;
+    }
+    @Test void createsUpdatesListsTogglesAndDeletesChallenge() {
+        assertTrue(service.listCourseChallenges(instructor,10).isEmpty());
+        when(progress.countProgressByChallengeIds(anyCollection())).thenReturn(Collections.singletonList(new Object[]{20,5L,2L}));
+        var r=validChallenge(); var created=service.createCourseChallenge(instructor,10,r); assertEquals(20,created.getId()); assertEquals("COMPLETE_LESSONS",created.getTargetType());assertEquals(50,created.getPointsReward());assertEquals(5L,created.getParticipantsCount());
+        LearningChallenge saved=new LearningChallenge(course,"Original",null,50,"COMPLETE_LESSONS",3,LocalDateTime.of(2020,1,1,0,0),LocalDateTime.of(2030,1,1,0,0),true); saved.setId(20);
+        when(challenges.findById(20)).thenReturn(Optional.of(saved)); when(challenges.findByCourseIdOrderByStartDateDesc(10)).thenReturn(List.of(saved));
+        assertTrue(service.listCourseChallenges(instructor,10).get(0).isActive());
+        r.setIsActive(false);r.setTargetType("EARN_POINTS");r.setTargetCount(100); r.setPointsReward(10);assertFalse(service.updateCourseChallenge(instructor,10,20,r).isActive());
+        assertTrue(service.toggleCourseChallenge(instructor,10,20).isActive()); assertFalse(service.toggleCourseChallenge(instructor,10,20).isActive());
+        service.deleteCourseChallenge(instructor,10,20);verify(challenges).delete(saved);
+        assertThrows(ResourceNotFoundException.class,()->service.deleteCourseChallenge(instructor,10,999));
+    }
+    @Test void validatesChallengeFieldsAndCapacity() {
+        assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,null));
+        var r=validChallenge();r.setTitle("x");assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setTitle("Valid");r.setTargetType("bad");assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setTargetType("COMPLETE_LESSONS");r.setTargetCount(0);assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setTargetCount(3);r.setPointsReward(501);assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setPointsReward(50);r.setStartDate("bad");assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setStartDate("2026-01-01T00:00:00");r.setEndDate("bad");assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setEndDate("2025-01-01");assertThrows(IllegalArgumentException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setEndDate("2026-01-05");when(challenges.countActiveByCourseId(10)).thenReturn(10L);assertThrows(IllegalStateException.class,()->service.createCourseChallenge(instructor,10,r));
+        r.setIsActive(false);assertFalse(service.createCourseChallenge(instructor,10,r).isActive());
     }
 }

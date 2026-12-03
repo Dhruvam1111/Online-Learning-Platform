@@ -201,4 +201,130 @@ class CaptionParserTest {
         assertTrue(vtt.contains("00:01:02.000 --> 00:01:05.250"));
         assertEquals(fromSrt, CaptionParser.parse(vtt, Format.VTT));
     }
+
+    @Test
+    void detectFormat_NullContentReturnsSrt() {
+
+        assertEquals(
+                Format.SRT,
+                CaptionParser.detectFormat(null)
+        );
+    }
+
+    @Test
+    void parseVtt_StyleAndRegionBlocksAreIgnored() {
+
+        String content = """
+                WEBVTT
+
+                STYLE
+                ::cue { color: white; }
+
+                REGION
+                id:region1
+
+                00:01.000 --> 00:02.000
+                Hello
+                """;
+
+        List<Cue> cues = CaptionParser.parse(content, Format.VTT);
+
+        assertEquals(1, cues.size());
+        assertEquals(new Cue(1000, 2000, "Hello"), cues.get(0));
+    }
+
+    @Test
+    void parseVtt_UnknownBlockWithoutTimestampRejected() {
+
+        String content = "WEBVTT\n\nUNKNOWN\nSome text";
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> CaptionParser.parse(content, Format.VTT)
+        );
+
+        assertTrue(ex.getMessage().contains("no timestamp"));
+    }
+
+    @Test
+    void parseSrt_WithoutIndexLine() {
+
+        String content =
+                "00:00:01,000 --> 00:00:02,000\nHello";
+
+        List<Cue> cues = CaptionParser.parse(content, Format.SRT);
+
+        assertEquals(1, cues.size());
+        assertEquals(new Cue(1000, 2000, "Hello"), cues.get(0));
+    }
+
+    @Test
+    void parseSrt_MultipleIndexLinesRejected() {
+
+        String content =
+                "1\n2\n00:00:01,000 --> 00:00:02,000\nHello";
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> CaptionParser.parse(content, Format.SRT)
+        );
+
+        assertTrue(ex.getMessage().contains("invalid index"));
+    }
+
+    @Test
+    void parseVtt_MultipleIdentifiersRejected() {
+
+        String content =
+                "WEBVTT\n\nfirst\nsecond\n"
+                + "00:01.000 --> 00:02.000\nHello";
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> CaptionParser.parse(content, Format.VTT)
+        );
+
+        assertTrue(ex.getMessage().contains("invalid identifier"));
+    }
+
+    @Test
+    void parseSrt_MalformedTimingLineRejected() {
+
+        String content =
+                "1\n00:00:01,000 -->\nHello";
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> CaptionParser.parse(content, Format.SRT)
+        );
+
+        assertTrue(ex.getMessage().contains("malformed timestamp"));
+    }
+
+    @Test
+    void parseVtt_CarriageReturnLineEndings() {
+
+        String content =
+                "WEBVTT\r\r00:01.000 --> 00:02.000\rHello";
+
+        List<Cue> cues = CaptionParser.parse(content);
+
+        assertEquals(1, cues.size());
+        assertEquals(new Cue(1000, 2000, "Hello"), cues.get(0));
+    }
+
+    @Test
+    void parseVtt_EqualStartTimesAllowed() {
+
+        String content =
+                "WEBVTT\n\n"
+                + "00:01.000 --> 00:03.000\nFirst\n\n"
+                + "00:01.000 --> 00:04.000\nSecond";
+
+        List<Cue> cues = CaptionParser.parse(content);
+
+        assertEquals(2, cues.size());
+        assertEquals(cues.get(0).startMs(), cues.get(1).startMs());
+    }
+
 }

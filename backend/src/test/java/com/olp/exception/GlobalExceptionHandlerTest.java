@@ -152,4 +152,107 @@ class GlobalExceptionHandlerTest {
         assertEquals(HttpStatus.BAD_GATEWAY, resConf.getStatusCode());
         assertEquals("Mail server down", resConf.getBody().getError());
     }
+
+    @Test
+    void handleGenericException_BlankMdcUsesRequestTraceId() {
+        MDC.put("traceId", "   ");
+
+        MockHttpServletRequest request =
+                new MockHttpServletRequest();
+
+        request.setAttribute("traceId", "request-trace-123");
+
+        ResponseEntity<ErrorResponse> response =
+                handler.handleGenericException(
+                        new RuntimeException("Test error"),
+                        request
+                );
+
+        assertEquals(500, response.getStatusCode().value());
+        assertNotNull(response.getBody());
+
+        assertEquals(
+                "request-trace-123",
+                response.getBody().getTraceId()
+        );
+    }
+
+    @Test
+    void handleGenericException_BlankRequestTraceGeneratesUuid() {
+        MDC.clear();
+
+        MockHttpServletRequest request =
+                new MockHttpServletRequest();
+
+        request.setAttribute("traceId", "   ");
+
+        ResponseEntity<ErrorResponse> response =
+                handler.handleGenericException(
+                        new RuntimeException("Test error"),
+                        request
+                );
+
+        assertEquals(500, response.getStatusCode().value());
+        assertNotNull(response.getBody());
+
+        String traceId = response.getBody().getTraceId();
+
+        assertNotNull(traceId);
+        assertEquals(
+                traceId,
+                java.util.UUID.fromString(traceId).toString()
+        );
+    }
+
+    @Test
+    void handleGenericException_NonStringTraceGeneratesUuid() {
+        MDC.clear();
+
+        MockHttpServletRequest request =
+                new MockHttpServletRequest();
+
+        request.setAttribute("traceId", 123);
+
+        ResponseEntity<ErrorResponse> response =
+                handler.handleGenericException(
+                        new RuntimeException("Test error"),
+                        request
+                );
+
+        assertEquals(500, response.getStatusCode().value());
+        assertNotNull(response.getBody());
+
+        String traceId = response.getBody().getTraceId();
+
+        assertNotNull(traceId);
+        assertEquals(
+                traceId,
+                java.util.UUID.fromString(traceId).toString()
+        );
+    }
+
+    @Test
+    void handleGenericException_NoRequestTraceGeneratesUuid() {
+        MDC.clear();
+
+        MockHttpServletRequest request =
+                new MockHttpServletRequest();
+
+        ResponseEntity<ErrorResponse> response =
+                handler.handleGenericException(
+                        new RuntimeException("Test error"),
+                        request
+                );
+
+        assertEquals(500, response.getStatusCode().value());
+        assertNotNull(response.getBody());
+
+        String traceId = response.getBody().getTraceId();
+
+        assertNotNull(traceId);
+        assertEquals(
+                traceId,
+                java.util.UUID.fromString(traceId).toString()
+        );
+    }
 }

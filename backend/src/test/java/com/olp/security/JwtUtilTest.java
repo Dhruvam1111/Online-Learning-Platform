@@ -121,4 +121,96 @@ class JwtUtilTest {
 
         assertThrows(JwtException.class, () -> jwtUtil.getRoleFromToken(foreign));
     }
+
+    @Test
+    void testGenerateToken_EmailVerificationPurpose() {
+        String token = jwtUtil.generateToken(1, "VERIFY_EMAIL");
+
+        assertEquals("VERIFY_EMAIL",
+                jwtUtil.getPurposeFromToken(token));
+    }
+
+    @Test
+    void testGenerateToken_AccessPurpose() {
+        String token = jwtUtil.generateToken(1, "student");
+
+        assertEquals("ACCESS",
+                jwtUtil.getPurposeFromToken(token));
+    }
+
+    @Test
+    void testGeneratePasswordResetToken() {
+        String token = jwtUtil.generatePasswordResetToken(
+                42, 60000L);
+
+        assertNotNull(token);
+        assertEquals(42, jwtUtil.getUserIdFromToken(token));
+        assertEquals("PASSWORD_RESET",
+                jwtUtil.getPurposeFromToken(token));
+    }
+
+    @Test
+    void testValidatePasswordResetToken_Valid() {
+        String token = jwtUtil.generatePasswordResetToken(
+                1, 60000L);
+
+        assertTrue(jwtUtil.validatePasswordResetToken(token));
+    }
+
+    @Test
+    void testValidatePasswordResetToken_Expired() {
+        String token = jwtUtil.generatePasswordResetToken(
+                1, -10000L);
+
+        assertFalse(jwtUtil.validatePasswordResetToken(token));
+    }
+
+    @Test
+    void testValidatePasswordResetToken_Invalid() {
+        assertFalse(
+                jwtUtil.validatePasswordResetToken("invalid"));
+    }
+
+    @Test
+    void testValidatePasswordResetToken_Null() {
+        assertFalse(
+                jwtUtil.validatePasswordResetToken(null));
+    }
+
+    @Test
+    void testValidatePasswordResetToken_WrongPurpose() {
+        String token = jwtUtil.generateToken(1, "student");
+
+        assertFalse(jwtUtil.validatePasswordResetToken(token));
+    }
+
+    @Test
+    void testGetIssuedAtFromToken_Valid() {
+        long before = System.currentTimeMillis();
+
+        String token = jwtUtil.generateToken(1, "student");
+
+        java.util.Date issuedAt =
+                jwtUtil.getIssuedAtFromToken(token);
+
+        assertNotNull(issuedAt);
+        assertTrue(issuedAt.getTime() >= before - 1000);
+        assertTrue(issuedAt.getTime()
+                <= System.currentTimeMillis());
+    }
+
+    @Test
+    void testGetIssuedAtFromToken_Invalid() {
+        assertNull(jwtUtil.getIssuedAtFromToken("invalid"));
+    }
+
+    @Test
+    void testGetPurposeFromToken_Invalid() {
+        assertNull(jwtUtil.getPurposeFromToken("invalid"));
+    }
+
+    @Test
+    void testGetPurposeFromToken_Null() {
+        assertNull(jwtUtil.getPurposeFromToken(null));
+    }
 }

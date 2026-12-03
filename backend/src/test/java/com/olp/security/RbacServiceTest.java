@@ -101,4 +101,38 @@ class RbacServiceTest {
         assertNull(rbacService.getCurrentUserId());
         assertFalse(rbacService.isCurrentUser(1));
     }
+
+    @Test
+    void hasRole_returnsFalseWhenAuthoritiesAreNull() {
+        org.springframework.security.core.Authentication auth =
+                org.mockito.Mockito.mock(
+                        org.springframework.security.core.Authentication.class
+                );
+
+        org.mockito.Mockito.when(auth.isAuthenticated())
+                .thenReturn(true);
+
+        org.mockito.Mockito.when(auth.getAuthorities())
+                .thenReturn(null);
+
+        SecurityContextHolder.getContext()
+                .setAuthentication(auth);
+
+        assertFalse(rbacService.hasRole("student"));
+        }
+
+        @Test
+        void isAuthenticated_returnsFalseForUnauthenticatedUser() {
+        TestingAuthenticationToken auth =
+                new TestingAuthenticationToken(
+                        "user", "password", "ROLE_student"
+                );
+
+        auth.setAuthenticated(false);
+
+        SecurityContextHolder.getContext()
+                .setAuthentication(auth);
+
+        assertFalse(rbacService.isAuthenticated());
+   }
 }

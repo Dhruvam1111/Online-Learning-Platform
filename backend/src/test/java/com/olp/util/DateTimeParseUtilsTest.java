@@ -63,4 +63,31 @@ class DateTimeParseUtilsTest {
         assertThrows(IllegalArgumentException.class,
                 () -> DateTimeParseUtils.parseFlexibleDateTime("28/11/2026", false));
     }
-}
+
+    @Test
+        void parseFlexibleDateTime_HandlesIsoDateTime() {
+
+        assertEquals(
+                LocalDateTime.of(2026, 12, 1, 10, 30, 0),
+                DateTimeParseUtils.parseFlexibleDateTime(
+                        "2026-12-01T10:30:00", false
+                )
+        );
+        }
+
+        @Test
+        void parseFlexibleDateTime_HandlesInstantFormat() {
+
+        String input = "2026-12-01T10:30:00Z";
+
+        LocalDateTime expected = LocalDateTime.ofInstant(
+                java.time.Instant.parse(input),
+                ZoneId.systemDefault()
+        );
+
+        assertEquals(
+                expected,
+                DateTimeParseUtils.parseFlexibleDateTime(input, false)
+        );
+        }
+        }

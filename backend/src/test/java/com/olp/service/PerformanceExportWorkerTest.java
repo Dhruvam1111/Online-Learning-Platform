@@ -1,168 +1,67 @@
 package com.olp.service;
 
-import com.olp.dto.CourseRosterSummaryResponse;
-import com.olp.dto.MissedTopicsAnalyticsResponse;
-import com.olp.entity.Course;
-import com.olp.entity.Exam;
-import com.olp.entity.ExamAttempt;
-import com.olp.entity.PerformanceExportLog;
-import com.olp.entity.Quiz;
-import com.olp.entity.QuizAttempt;
-import com.olp.entity.QuizAttemptStatus;
-import com.olp.entity.User;
-import com.olp.repository.ExamAttemptRepository;
-import com.olp.repository.PerformanceExportLogRepository;
-import com.olp.repository.QuizAttemptRepository;
-import com.olp.service.PerformanceExportWorker.GeneratedExportArtifact;
+import com.olp.dto.NotificationPayload;
+import com.olp.entity.*;
+import com.olp.repository.*;
 import com.olp.service.storage.ObjectStorageService;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-
+import org.junit.jupiter.api.*;
+import org.mockito.ArgumentCaptor;
+import java.io.InputStream;
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Optional;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
-@ExtendWith(MockitoExtension.class)
 class PerformanceExportWorkerTest {
-
-    @Mock private PerformanceExportLogRepository exportLogRepository;
-    @Mock private QuizAttemptRepository quizAttemptRepository;
-    @Mock private ExamAttemptRepository examAttemptRepository;
-    @Mock private InstructorRosterService instructorRosterService;
-    @Mock private InstructorMissedTopicsService instructorMissedTopicsService;
-    @Mock private PerformanceReportRenderer reportRenderer;
-    @Mock private ObjectStorageService objectStorageService;
-    @Mock private NotificationService notificationService;
-
-    private PerformanceExportWorker worker;
-    private User instructor;
-    private User student;
-    private Course course;
-
-    @BeforeEach
-    void setUp() {
-        worker = new PerformanceExportWorker(
-                exportLogRepository, quizAttemptRepository, examAttemptRepository,
-                instructorRosterService, instructorMissedTopicsService,
-                reportRenderer, objectStorageService, notificationService
-        );
-        instructor = new User("Ada", "ada@olp.test", "hash", "instructor");
-        instructor.setId(1);
-        student = new User("Sam", "sam@olp.test", "hash", "student");
-        student.setId(2);
-        course = new Course(instructor, "Systems", "Desc", (com.olp.entity.CourseStatus) null);
-        course.setId(10);
+    PerformanceExportLogRepository logs = mock(PerformanceExportLogRepository.class);
+    QuizAttemptRepository quizzes = mock(QuizAttemptRepository.class);
+    ExamAttemptRepository exams = mock(ExamAttemptRepository.class);
+    InstructorRosterService roster = mock(InstructorRosterService.class);
+    InstructorMissedTopicsService missed = mock(InstructorMissedTopicsService.class);
+    PerformanceReportRenderer renderer = mock(PerformanceReportRenderer.class);
+    ObjectStorageService storage = mock(ObjectStorageService.class);
+    NotificationService notifications = mock(NotificationService.class);
+    PerformanceExportWorker worker = new PerformanceExportWorker(logs,quizzes,exams,roster,missed,renderer,storage,notifications);
+    User teacher = new User("Teacher","t@example.com","hash","instructor","active");
+    User student = new User("Student","s@example.com","hash","student","active");
+    PerformanceExportLog log = new PerformanceExportLog();
+    @BeforeEach void setup() {
+        teacher.setId(1); student.setId(2); Course course = new Course(); course.setId(10); course.setTitle("Networks");
+        log.setCourse(course); log.setJobId("job"); log.setRequestedBy(teacher); log.setFormat("CSV"); log.setAssessmentType("ALL"); log.setIncludeCompletionMetrics(false); log.setIncludeMissedTopics(false);
+        when(logs.save(any(PerformanceExportLog.class))).thenAnswer(i -> i.getArgument(0));
+        when(logs.findByJobIdWithDetails("job")).thenReturn(Optional.of(log));
+        when(renderer.renderCsv(any())).thenReturn(new byte[]{1,2,3}); when(renderer.renderPdf(any())).thenReturn(new byte[]{4,5});
     }
-
-    private PerformanceExportLog exportLog(String jobId, String format, String scope) {
-        PerformanceExportLog log = new PerformanceExportLog();
-        log.setJobId(jobId);
-        log.setCourse(course);
-        log.setRequestedBy(instructor);
-        log.setFormat(format);
-        log.setAssessmentType(scope);
-        log.setPublishedOnly(true);
-        log.setIncludeCompletionMetrics(true);
-        log.setIncludeMissedTopics(true);
-        return log;
+    QuizAttempt quizAttempt(Quiz quiz, BigDecimal score, Integer number) { var a=new QuizAttempt(); a.setQuiz(quiz); a.setStudent(student); a.setObtainedMarks(score); a.setAttemptNumber(number); a.setStatus(null); return a; }
+    ExamAttempt examAttempt(Exam exam, BigDecimal score, BigDecimal max) { var a=new ExamAttempt(); a.setExam(exam); a.setStudent(student); a.setObtainedMarks(score); a.setTotalMarks(max); a.setAttemptNumber(null); a.setStatus(null); return a; }
+    @Test void csvExportAggregatesQuizAndExamAttempts() {
+        Quiz q = new Quiz(); q.setId(20); q.setTitle("Quiz"); q.setTotalMarks(BigDecimal.valueOf(50)); q.setPassingMarks(BigDecimal.valueOf(20));
+        Quiz q2 = new Quiz(); q2.setId(21); q2.setTitle("Default marks"); q2.setTotalMarks(BigDecimal.ZERO); q2.setPassingMarks(null);
+        Exam e = new Exam(); e.setId(30); e.setTitle("Exam"); e.setMaxMarks(BigDecimal.valueOf(80)); e.setPassingMarks(null);
+        when(quizzes.findAttemptsForPerformanceExport(10,null,true,null,null)).thenReturn(List.of(quizAttempt(q,BigDecimal.valueOf(40),1),quizAttempt(q,BigDecimal.TEN,2),quizAttempt(q,null,null),quizAttempt(q2,BigDecimal.valueOf(60),1)));
+        when(exams.findAttemptsForPerformanceExport(10,null,true,null,null)).thenReturn(List.of(examAttempt(e,BigDecimal.valueOf(60),BigDecimal.valueOf(100)),examAttempt(e,BigDecimal.TEN,BigDecimal.ZERO),examAttempt(e,null,null)));
+        var result = worker.executeExportJob(log,teacher,5);
+        assertArrayEquals(new byte[]{1,2,3},result.bytes()); assertEquals("COMPLETED",log.getStatus()); assertEquals(10,log.getRowCount()); assertEquals(3L,log.getFileSizeBytes()); assertEquals(64,log.getSha256Checksum().length()); assertNotNull(log.getCompletedAt());
+        assertEquals("exports/performance/course-10/job.csv",log.getStorageKey());
+        verify(storage).upload(eq(log.getStorageKey()),any(InputStream.class),eq(3L),eq("text/csv; charset=UTF-8"));
+        ArgumentCaptor<PerformanceReportRenderer.PerformanceReportData> data = ArgumentCaptor.forClass(PerformanceReportRenderer.PerformanceReportData.class); verify(renderer).renderCsv(data.capture());
+        assertEquals(7,data.getValue().getStudentAttempts().size()); assertEquals(3,data.getValue().getAssessmentSummaries().size());
+        var summary = data.getValue().getAssessmentSummaries().get(0); assertEquals(40.0,summary.getHighestMarks(),0.001); assertEquals(0.0,summary.getLowestMarks(),0.001); assertEquals(3,summary.getAttemptCount());
     }
-
-    @Test
-    void executeExportJob_collectsQuizAndExamAttemptsUploadsPdfAndRecordsChecksum() {
-        PerformanceExportLog log = exportLog("job-pdf-1", "PDF", "ALL");
-
-        Quiz quiz = new Quiz();
-        quiz.setId(101);
-        quiz.setTitle("Q1");
-        quiz.setTotalMarks(new BigDecimal("100"));
-        quiz.setPassingMarks(new BigDecimal("40"));
-        QuizAttempt qaPass = new QuizAttempt();
-        qaPass.setQuiz(quiz);
-        qaPass.setStudent(student);
-        qaPass.setAttemptNumber(1);
-        qaPass.setObtainedMarks(new BigDecimal("80"));
-        qaPass.setStatus(QuizAttemptStatus.SUBMITTED);
-        qaPass.setSubmittedAt(LocalDateTime.now());
-        QuizAttempt qaFail = new QuizAttempt();
-        qaFail.setQuiz(quiz);
-        qaFail.setStudent(student);
-        qaFail.setAttemptNumber(2);
-        qaFail.setObtainedMarks(new BigDecimal("20"));
-        qaFail.setStatus(QuizAttemptStatus.SUBMITTED);
-        qaFail.setSubmittedAt(LocalDateTime.now());
-
-        Exam exam = new Exam();
-        exam.setId(201);
-        exam.setTitle("Final Exam");
-        exam.setMaxMarks(new BigDecimal("50"));
-        exam.setPassingMarks(new BigDecimal("25"));
-        ExamAttempt ea = new ExamAttempt();
-        ea.setExam(exam);
-        ea.setStudent(student);
-        ea.setAttemptNumber(1);
-        ea.setObtainedMarks(new BigDecimal("45"));
-        ea.setStatus("GRADED");
-        ea.setSubmittedAt(LocalDateTime.now());
-
-        when(exportLogRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(instructorRosterService.getRosterSummary(10, instructor))
-                .thenReturn(new CourseRosterSummaryResponse(10, "Systems", 5, 2, 2, 1, 60.0, 4));
-        when(quizAttemptRepository.findAttemptsForPerformanceExport(eq(10), isNull(), eq(true), any(), any()))
-                .thenReturn(List.of(qaPass, qaFail));
-        when(examAttemptRepository.findAttemptsForPerformanceExport(eq(10), isNull(), eq(true), any(), any()))
-                .thenReturn(List.of(ea));
-        when(instructorMissedTopicsService.getMissedTopicsAnalytics(
-                eq(instructor), eq(10), eq(10), eq("ALL"), any(), any(), any(), eq(true), any(), any()))
-                .thenReturn(new MissedTopicsAnalyticsResponse());
-        when(reportRenderer.renderPdf(any())).thenReturn(new byte[]{10, 20, 30});
-
-        GeneratedExportArtifact artifact = worker.executeExportJob(log, instructor, 10);
-        assertEquals("application/pdf", artifact.contentType());
-        assertEquals("COMPLETED", artifact.exportLog().getStatus());
-        assertEquals(5, artifact.exportLog().getRowCount()); // 3 attempts + 2 assessment summaries
-        assertEquals(3L, artifact.exportLog().getFileSizeBytes());
-        assertNotNull(artifact.exportLog().getSha256Checksum());
-        assertTrue(artifact.exportLog().getFileName().endsWith(".pdf"));
-        verify(objectStorageService).upload(eq("exports/performance/course-10/job-pdf-1.pdf"), any(), eq(3L), eq("application/pdf"));
+    @Test void pdfExportUsesExamFilterAndFallbackActor() {
+        log.setFormat("PDF"); log.setAssessmentType("EXAM"); log.setAssessmentId(30); log.setPublishedOnly(false); log.setIncludeCompletionMetrics(true); log.setIncludeMissedTopics(true);
+        when(exams.findAttemptsForPerformanceExport(10,30,false,null,null)).thenReturn(List.of());
+        var result=worker.executeExportJob(log,null,5); assertEquals("application/pdf",result.contentType()); assertArrayEquals(new byte[]{4,5},result.bytes()); assertTrue(log.getFileName().endsWith(".pdf")); assertEquals(0,log.getRowCount());
+        verifyNoInteractions(quizzes); verify(roster).getRosterSummary(10,null); verify(missed).getMissedTopicsAnalytics(null,10,5,"EXAM",30,null,null,false,null,null);
+        var data=ArgumentCaptor.forClass(PerformanceReportRenderer.PerformanceReportData.class); verify(renderer).renderPdf(data.capture()); assertEquals("Instructor",data.getValue().getGeneratedByName());
     }
-
-    @Test
-    void processExportJobAsync_notifiesOnCsvSuccessAndMarksFailedOnError() {
-        worker.processExportJobAsync("missing", 10);
-        verify(reportRenderer, never()).renderCsv(any());
-
-        PerformanceExportLog log = exportLog("job-csv-1", "CSV", "QUIZ");
-        when(exportLogRepository.findByJobIdWithDetails("job-csv-1")).thenReturn(Optional.of(log));
-        when(exportLogRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(instructorRosterService.getRosterSummary(10, instructor))
-                .thenReturn(new CourseRosterSummaryResponse(10, "Systems", 1, 0, 1, 0, 10.0, 1));
-        when(quizAttemptRepository.findAttemptsForPerformanceExport(eq(10), any(), eq(true), any(), any()))
-                .thenReturn(List.of());
-        when(instructorMissedTopicsService.getMissedTopicsAnalytics(any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any()))
-                .thenReturn(new MissedTopicsAnalyticsResponse());
-        when(reportRenderer.renderCsv(any())).thenReturn("csv-data".getBytes());
-
-        worker.processExportJobAsync("job-csv-1", 5);
-        assertEquals("COMPLETED", log.getStatus());
-        verify(notificationService).notify(eq(instructor), eq("PERFORMANCE_EXPORT_READY"), any(com.olp.dto.NotificationPayload.class));
-
-        // Failure marks FAILED with errorMessage
-        PerformanceExportLog failLog = exportLog("job-fail", "CSV", "ALL");
-        when(exportLogRepository.findByJobIdWithDetails("job-fail")).thenReturn(Optional.of(failLog));
-        when(instructorRosterService.getRosterSummary(10, instructor))
-                .thenThrow(new IllegalStateException("Storage failure"));
-
-        worker.processExportJobAsync("job-fail", 10);
-        assertEquals("FAILED", failLog.getStatus());
-        assertEquals("Storage failure", failLog.getErrorMessage());
-        assertNotNull(failLog.getCompletedAt());
+    @Test void asyncSuccessNotifiesInstructor() {
+        worker.processExportJobAsync("job",5); assertEquals("COMPLETED",log.getStatus()); verify(notifications).notify(eq(teacher),eq("PERFORMANCE_EXPORT_READY"),any(NotificationPayload.class));
     }
+    @Test void asyncUnknownJobDoesNothing() { worker.processExportJobAsync("unknown",5); verifyNoInteractions(renderer,storage,notifications); }
+    @Test void asyncFailureStoresMessage() { when(renderer.renderCsv(any())).thenThrow(new IllegalStateException("render failed")); worker.processExportJobAsync("job",5); assertEquals("FAILED",log.getStatus()); assertEquals("render failed",log.getErrorMessage()); assertNotNull(log.getCompletedAt()); verifyNoInteractions(notifications); }
+    @Test void asyncFailureWithoutMessageUsesFallback() { when(renderer.renderCsv(any())).thenThrow(new IllegalStateException()); worker.processExportJobAsync("job",5); assertEquals("Export generation failed",log.getErrorMessage()); }
+    @Test void asyncWithoutRequesterSkipsNotification() { log.setRequestedBy(null); worker.processExportJobAsync("job",5); assertEquals("COMPLETED",log.getStatus()); verifyNoInteractions(notifications); }
+    @Test void notificationFailureDoesNotInvalidateExport() { doThrow(new RuntimeException("notification failure")).when(notifications).notify(eq(teacher),eq("PERFORMANCE_EXPORT_READY"),any(NotificationPayload.class)); worker.processExportJobAsync("job",5); assertEquals("COMPLETED",log.getStatus()); }
 }

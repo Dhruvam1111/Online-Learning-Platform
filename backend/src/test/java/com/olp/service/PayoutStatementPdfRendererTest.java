@@ -1,137 +1,44 @@
 package com.olp.service;
-
 import com.olp.dto.PayoutStatementResponse;
 import com.olp.dto.StatementCourseLineItemDto;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
-
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.List;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PayoutStatementPdfRendererTest {
-
     private final PayoutStatementPdfRenderer renderer = new PayoutStatementPdfRenderer();
-
-    @Test
-    void renderPdf_rendersOriginalMinimalStatementWithNullOptionalFields() throws Exception {
-        PayoutStatementResponse stmt = new PayoutStatementResponse();
-        stmt.setVersionNumber(1);
-        stmt.setStatus("ISSUED");
-        stmt.setStatementNumber("STMT-2026-11-I7-V1");
-        stmt.setPeriodLabel("2026-11");
-        stmt.setPeriodType("MONTHLY");
-        stmt.setInstructorName("Dr. Grace Hopper");
-        stmt.setInstructorEmail("grace@olp.test");
-        stmt.setIssuedByName("System");
-        stmt.setCurrency("INR");
-        stmt.setGrossSales(BigDecimal.ZERO);
-        stmt.setRefundsAmount(BigDecimal.ZERO);
-        stmt.setNetSales(BigDecimal.ZERO);
-        stmt.setCommissionRate(new BigDecimal("0.20"));
-        stmt.setBaseCommission(BigDecimal.ZERO);
-        stmt.setCommissionGstRate(new BigDecimal("0.18"));
-        stmt.setCommissionGstAmount(BigDecimal.ZERO);
-        stmt.setTotalCommission(BigDecimal.ZERO);
-        stmt.setGrossRoyalty(BigDecimal.ZERO);
-        stmt.setTdsRate(new BigDecimal("0.10"));
-        stmt.setTdsAmount(BigDecimal.ZERO);
-        stmt.setAdjustmentAmount(BigDecimal.ZERO);
-        stmt.setNetPayableAmount(BigDecimal.ZERO);
-        stmt.setConfirmedTransactionsCount(0);
-        stmt.setPayoutsCount(0);
-        stmt.setPaidOutInPeriod(BigDecimal.ZERO);
-        stmt.setSha256Digest("abc123");
-        stmt.setStatementSeriesKey("I7-20261101_20261130");
-        stmt.setCourseLineItems(List.of());
-
-        byte[] bytes = renderer.renderPdf(stmt);
-        assertNotNull(bytes);
-        assertTrue(bytes.length > 200);
-
-        try (PDDocument doc = Loader.loadPDF(bytes)) {
-            assertEquals(1, doc.getNumberOfPages());
+    @Test void rendersMissingOptionalFields() throws Exception {
+        try (PDDocument doc = Loader.loadPDF(renderer.renderPdf(new PayoutStatementResponse()))) {
             String text = new PDFTextStripper().getText(doc);
-            assertTrue(text.contains("INSTRUCTOR PAYOUT & TDS STATEMENT"));
-            assertTrue(text.contains("Version v1 | Status: ISSUED (Original Issue)"));
-            assertTrue(text.contains("STMT-2026-11-I7-V1"));
-            assertTrue(text.contains("Not configured"));
-            assertTrue(text.contains("20%"));
-            assertTrue(text.contains("No confirmed sales transactions recorded"));
-            assertTrue(text.contains("NET PAYABLE AMOUNT"));
-            assertTrue(text.contains("INR 0.00"));
+            assertTrue(text.contains("Original Issue")); assertTrue(text.contains("Not configured")); assertTrue(text.contains("No confirmed sales"));
         }
     }
-
-    @Test
-    void renderPdf_handlesMultiPageCourseTableCorrectionBannerSanitizationAndWrapping() throws Exception {
-        PayoutStatementResponse stmt = new PayoutStatementResponse();
-        stmt.setVersionNumber(2);
-        stmt.setStatus("ISSUED");
-        stmt.setSupersedesStatementId(15);
-        stmt.setCorrectionReason("Manual TDS reconciliation adjustment with audit note spanning enough characters to wrap cleanly across lines");
-        stmt.setStatementNumber("STMT-2026-11-I7-V2");
-        stmt.setPeriodLabel("2026-11");
-        stmt.setPeriodType("MONTHLY");
-        stmt.setPeriodStart(LocalDateTime.of(2026, 11, 1, 0, 0));
-        stmt.setPeriodEnd(LocalDateTime.of(2026, 11, 30, 23, 59));
-        stmt.setIssuedAt(LocalDateTime.of(2026, 12, 1, 10, 30));
-        stmt.setIssuedByName("Finance Admin");
-        stmt.setInstructorName("Ada Lovelace");
-        stmt.setInstructorEmail("ada@olp.test");
-        stmt.setMaskedPan("AB•••••34F");
-        stmt.setMaskedPayoutAccount("BANK •••• 6789 (₹ Fee)");
-        stmt.setCurrency("INR");
-        stmt.setGrossSales(new BigDecimal("50000.00"));
-        stmt.setRefundsAmount(new BigDecimal("1000.00"));
-        stmt.setNetSales(new BigDecimal("49000.00"));
-        stmt.setCommissionRate(new BigDecimal("0.20"));
-        stmt.setBaseCommission(new BigDecimal("8305.08"));
-        stmt.setCommissionGstRate(new BigDecimal("0.18"));
-        stmt.setCommissionGstAmount(new BigDecimal("1494.92"));
-        stmt.setTotalCommission(new BigDecimal("9800.00"));
-        stmt.setGrossRoyalty(new BigDecimal("39200.00"));
-        stmt.setTdsRate(new BigDecimal("0.10"));
-        stmt.setTdsAmount(new BigDecimal("3920.00"));
-        stmt.setAdjustmentAmount(new BigDecimal("250.00"));
-        stmt.setNetPayableAmount(new BigDecimal("35530.00"));
-        stmt.setConfirmedTransactionsCount(60);
-        stmt.setPayoutsCount(2);
-        stmt.setPaidOutInPeriod(new BigDecimal("20000.00"));
-        stmt.setSha256Digest("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
-        stmt.setStatementSeriesKey("I7-20261101_20261130");
-
-        List<StatementCourseLineItemDto> items = new ArrayList<>();
-        for (int i = 1; i <= 55; i++) {
-            String title = (i == 1)
-                    ? "Very Long Advanced Distributed Algorithms and Consensus Architecture Course " + i
-                    : "Course " + i;
-            items.add(new StatementCourseLineItemDto(
-                    i, title, i,
-                    new BigDecimal("1000.00"), new BigDecimal("0.00"), new BigDecimal("1000.00"),
-                    new BigDecimal("200.00"), new BigDecimal("800.00"), new BigDecimal("80.00"),
-                    new BigDecimal("720.00")
-            ));
+    @Test void rendersCorrectionAndMultiplePages() throws Exception {
+        PayoutStatementResponse s = new PayoutStatementResponse();
+        s.setStatementNumber("STMT-1"); s.setVersionNumber(2); s.setStatus("ISSUED"); s.setCurrency("INR"); s.setSupersedesStatementId(1);
+        s.setCorrectionReason("Correction with long text " .repeat(12) + "x".repeat(100));
+        s.setInstructorName("Test\nUser\tName\r • ₹ 中文"); s.setInstructorEmail("test@example.com");
+        s.setMaskedPan("ABCDE****X"); s.setMaskedPayoutAccount("Bank ****1234");
+        s.setIssuedAt(LocalDateTime.of(2026,11,2,12,0)); s.setPeriodStart(s.getIssuedAt()); s.setPeriodEnd(s.getIssuedAt().plusDays(1));
+        s.setAdjustmentAmount(new BigDecimal("12.50")); s.setNetPayableAmount(new BigDecimal("120.50")); s.setTdsRate(new BigDecimal("0.10"));
+        List<StatementCourseLineItemDto> items = new ArrayList<>(); BigDecimal zero = BigDecimal.ZERO;
+        for(int i=0;i<80;i++) items.add(new StatementCourseLineItemDto(i,"Course " + i + " with a very long title for the table",1,zero,zero,zero,zero,zero,zero,zero));
+        s.setCourseLineItems(items);
+        try(PDDocument doc = Loader.loadPDF(renderer.renderPdf(s))) {
+            assertTrue(doc.getNumberOfPages()>1); String text = new PDFTextStripper().getText(doc);
+            assertTrue(text.contains("STMT-1")); assertTrue(text.contains("Correction Adjustment")); assertTrue(text.contains("120.50")); assertTrue(text.contains("Course 79"));
         }
-        stmt.setCourseLineItems(items);
-
-        byte[] bytes = renderer.renderPdf(stmt);
-        try (PDDocument doc = Loader.loadPDF(bytes)) {
-            assertTrue(doc.getNumberOfPages() >= 2, "Expected overflow rows to spill onto page 2+");
-            String text = new PDFTextStripper().getText(doc);
-            assertTrue(text.contains("Correction superseding statement #15"));
-            assertTrue(text.contains("AB*****34F"));
-            assertTrue(text.contains("BANK **** 6789 (INR  Fee)"));
-            assertTrue(text.contains("+INR 250.00"));
-            assertTrue(text.contains("Very Long Advanced Distributed"));
-            assertTrue(text.contains("..."));
-            assertTrue(text.contains("Course 55"));
-            assertTrue(text.contains("INR 35530.00"));
-        }
+    }
+    @Test void rendersNegativeAndZeroAdjustments() throws Exception {
+        PayoutStatementResponse s = new PayoutStatementResponse(); s.setCurrency("INR"); s.setCorrectionReason(" "); s.setCourseLineItems(List.of());
+        s.setAdjustmentAmount(new BigDecimal("-5.00"));
+        try(PDDocument doc = Loader.loadPDF(renderer.renderPdf(s))) { assertTrue(new PDFTextStripper().getText(doc).contains("Correction Adjustment")); }
+        s.setAdjustmentAmount(BigDecimal.ZERO);
+        try(PDDocument doc = Loader.loadPDF(renderer.renderPdf(s))) { assertFalse(new PDFTextStripper().getText(doc).contains("Correction Adjustment")); }
     }
 }

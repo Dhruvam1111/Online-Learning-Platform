@@ -121,4 +121,166 @@ class UserSecurityIdentityCacheTest {
         shortCache.getUserById(15);
         verify(userRepository, times(2)).findById(15);
     }
+
+    @Test
+    void testSetTtlSeconds_PositiveAndInvalidValues() {
+        cache.setTtlSeconds(10);
+
+        assertEquals(
+                10000L,
+                org.springframework.test.util.ReflectionTestUtils
+                        .getField(cache, "ttlMillis")
+        );
+
+        cache.setTtlSeconds(0);
+        cache.setTtlSeconds(-5);
+
+        assertEquals(
+                10000L,
+                org.springframework.test.util.ReflectionTestUtils
+                        .getField(cache, "ttlMillis")
+        );
+    }
+
+    @Test
+    void testSetMaxCapacity_PositiveAndInvalidValues() {
+        cache.setMaxCapacity(50);
+
+        assertEquals(
+                50,
+                org.springframework.test.util.ReflectionTestUtils
+                        .getField(cache, "maxCapacity")
+        );
+
+        cache.setMaxCapacity(0);
+        cache.setMaxCapacity(-10);
+
+        assertEquals(
+                50,
+                org.springframework.test.util.ReflectionTestUtils
+                        .getField(cache, "maxCapacity")
+        );
+    }
+
+    @Test
+    void testInvalidate_NullUserId() {
+        cache.invalidate(null);
+
+        assertEquals(0, cache.size());
+        verifyNoInteractions(userRepository);
+    }
+
+    @Test
+    void testPut_NullUser() {
+        cache.put(null);
+
+        assertEquals(0, cache.size());
+        verifyNoInteractions(userRepository);
+    }
+
+    @Test
+    void testPut_UserWithoutId() {
+        User user = new User(
+                "Alice", "alice@example.com",
+                "hash", "student", "active"
+        );
+
+        user.setId(null);
+        cache.put(user);
+
+        assertEquals(0, cache.size());
+        verifyNoInteractions(userRepository);
+    }
+
+    @Test
+    void testGetUserById_UserNotFoundIsCached() {
+        when(userRepository.findById(100))
+                .thenReturn(Optional.empty());
+
+        assertTrue(cache.getUserById(100).isEmpty());
+        assertTrue(cache.getUserById(100).isEmpty());
+
+        assertEquals(1, cache.size());
+
+        verify(userRepository, times(1)).findById(100);
+    }
+
+    @Test
+    void testCacheCapacity_ClearsWhenFull() {
+        UserSecurityIdentityCache smallCache =
+                new UserSecurityIdentityCache(
+                        userRepository, 60000L, 1
+                );
+
+        User user1 = new User(
+                "User1", "u1@example.com",
+                "hash", "student", "active"
+        );
+
+        user1.setId(1);
+
+        User user2 = new User(
+                "User2", "u2@example.com",
+                "hash", "student", "active"
+        );
+
+        user2.setId(2);
+
+        when(userRepository.findById(1))
+                .thenReturn(Optional.of(user1));
+
+        when(userRepository.findById(2))
+                .thenReturn(Optional.of(user2));
+
+        smallCache.getUserById(1);
+        smallCache.getUserById(2);
+
+        assertEquals(1, smallCache.size());
+
+        assertEquals(user2,
+                smallCache.getUserById(2).orElseThrow());
+
+        smallCache.getUserById(1);
+
+        verify(userRepository, times(2)).findById(1);
+        verify(userRepository, times(1)).findById(2);
+    }
+
+    @Test
+    void testCacheCapacity_EvictsExpiredEntries() {
+        UserSecurityIdentityCache shortCache =
+                new UserSecurityIdentityCache(
+                        userRepository, -1000L, 1
+                );
+
+        User user1 = new User(
+                "User1", "u1@example.com",
+                "hash", "student", "active"
+        );
+
+        user1.setId(1);
+
+        User user2 = new User(
+                "User2", "u2@example.com",
+                "hash", "student", "active"
+        );
+
+        user2.setId(2);
+
+        when(userRepository.findById(2))
+                .thenReturn(Optional.of(user2));
+
+        shortCache.put(user1);
+
+        assertEquals(1, shortCache.size());
+
+        shortCache.setTtlSeconds(60);
+
+        assertEquals(user2,
+                shortCache.getUserById(2).orElseThrow());
+
+        assertEquals(1, shortCache.size());
+
+        verify(userRepository, times(1)).findById(2);
+    }
 }

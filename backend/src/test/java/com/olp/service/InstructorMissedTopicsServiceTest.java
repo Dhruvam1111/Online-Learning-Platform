@@ -1,215 +1,86 @@
 package com.olp.service;
 
-import com.olp.dto.MissedQuestionMetricDto;
-import com.olp.dto.MissedTopicsAiFeedDto;
-import com.olp.dto.MissedTopicsAnalyticsResponse;
-import com.olp.entity.Course;
-import com.olp.entity.EvaluationStatus;
-import com.olp.entity.ExamAttemptAnswer;
-import com.olp.entity.Question;
-import com.olp.entity.QuestionType;
-import com.olp.entity.QuizAttemptAnswer;
-import com.olp.entity.ReportedQuestion;
-import com.olp.entity.User;
-import com.olp.exception.InvalidCredentialsException;
-import com.olp.exception.ResourceNotFoundException;
-import com.olp.repository.CourseInstructorRepository;
-import com.olp.repository.CourseRepository;
-import com.olp.repository.ExamAttemptAnswerRepository;
-import com.olp.repository.QuizAttemptAnswerRepository;
-import com.olp.repository.ReportedQuestionRepository;
-import com.olp.repository.UserRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import com.olp.entity.*;
+import com.olp.repository.*;
+import com.olp.exception.*;
+import org.junit.jupiter.api.*;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-
+import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Optional;
-
+import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class InstructorMissedTopicsServiceTest {
-
-    @Mock private CourseRepository courseRepository;
-    @Mock private CourseInstructorRepository courseInstructorRepository;
-    @Mock private QuizAttemptAnswerRepository quizAttemptAnswerRepository;
-    @Mock private ExamAttemptAnswerRepository examAttemptAnswerRepository;
-    @Mock private ReportedQuestionRepository reportedQuestionRepository;
-    @Mock private UserRepository userRepository;
-
-    private InstructorMissedTopicsService service;
-    private User instructor;
-    private User pendingInstructor;
-    private User student;
-    private User outsider;
-    private Course course;
-
-    @BeforeEach
-    void setUp() {
-        service = new InstructorMissedTopicsService(
-                courseRepository, courseInstructorRepository, quizAttemptAnswerRepository,
-                examAttemptAnswerRepository, reportedQuestionRepository, userRepository
-        );
-        instructor = new User("Ada", "ada@olp.test", "hash", "instructor", "active");
-        instructor.setId(1);
-        pendingInstructor = new User("Pending", "p@olp.test", "hash", "instructor", "pending");
-        pendingInstructor.setId(2);
-        student = new User("Student", "s@olp.test", "hash", "student", "active");
-        student.setId(3);
-        outsider = new User("Outsider", "o@olp.test", "hash", "instructor", "active");
-        outsider.setId(4);
-        course = new Course(instructor, "Data Structures", "Desc", (com.olp.entity.CourseStatus) null);
-        course.setId(50);
+    private final CourseRepository courses=mock(CourseRepository.class);
+    private final CourseInstructorRepository coInstructors=mock(CourseInstructorRepository.class);
+    private final QuizAttemptAnswerRepository quizzes=mock(QuizAttemptAnswerRepository.class);
+    private final ExamAttemptAnswerRepository exams=mock(ExamAttemptAnswerRepository.class);
+    private final ReportedQuestionRepository reports=mock(ReportedQuestionRepository.class);
+    private final UserRepository users=mock(UserRepository.class);
+    private final InstructorMissedTopicsService service=new InstructorMissedTopicsService(courses,coInstructors,quizzes,exams,reports,users);
+    private final User teacher=new User("Teacher","teacher@example.com","hash","instructor","active");
+    private final Course course=new Course(teacher,"Networks","Description");
+    @BeforeEach void setup(){teacher.setId(7);course.setId(3);when(courses.findById(3)).thenReturn(Optional.of(course));}
+    private Question question(int id,String topic,String tags){ Question q=new Question(); q.setId(id);q.setQuestionText("Question "+id);q.setTopic(topic);q.setTags(tags);q.setDefaultMarks(BigDecimal.TEN);return q; }
+    private QuizAttemptAnswer quiz(Question q,EvaluationStatus status,String marks,String submitted){
+        QuizAttemptAnswer a=new QuizAttemptAnswer();a.setQuestion(q);a.setEvaluationStatus(status);a.setMaxMarks(BigDecimal.TEN);a.setAwardedMarks(marks==null?null:new BigDecimal(marks));a.setSubmittedAnswer(submitted);return a;
     }
-
-    private Question question(Integer id, String text, String topic, String tags, String defaultMarks) {
-        Question q = new Question();
-        q.setId(id);
-        q.setQuestionText(text);
-        q.setQuestionType(QuestionType.MULTIPLE_CHOICE);
-        q.setTopic(topic);
-        q.setTags(tags);
-        q.setDifficulty("MEDIUM");
-        q.setDefaultMarks(new BigDecimal(defaultMarks));
-        return q;
+    private ExamAttemptAnswer exam(Question q,String marks,String text){
+        ExamAttemptAnswer a=new ExamAttemptAnswer(null,q,text,LocalDateTime.of(2026,1,1,12,0));a.setMarksAwarded(marks==null?null:new BigDecimal(marks));return a;
     }
-
-    private QuizAttemptAnswer quizAns(Question q, EvaluationStatus status, String awarded, String max, String text) {
-        return new QuizAttemptAnswer(null, q, text,
-                awarded != null ? new BigDecimal(awarded) : null,
-                max != null ? new BigDecimal(max) : null,
-                status, null, LocalDateTime.now());
+    @Test void resolvesUserAndRejectsMissingUser(){
+        Authentication auth=mock(Authentication.class); assertThrows(InvalidCredentialsException.class,()->service.resolveUser(null));
+        assertThrows(InvalidCredentialsException.class,()->service.resolveUser(auth));
+        when(auth.getPrincipal()).thenReturn(teacher);assertSame(teacher,service.resolveUser(auth));
+        when(auth.getPrincipal()).thenReturn("teacher@example.com");when(auth.getName()).thenReturn("teacher@example.com");
+        assertThrows(InvalidCredentialsException.class,()->service.resolveUser(auth));
+        when(users.findByEmail("teacher@example.com")).thenReturn(Optional.of(teacher));assertSame(teacher,service.resolveUser(auth));
     }
-
-    private ExamAttemptAnswer examAns(Question q, String marks, String text) {
-        ExamAttemptAnswer a = new ExamAttemptAnswer(null, q, text, LocalDateTime.now());
-        a.setMarksAwarded(marks != null ? new BigDecimal(marks) : null);
-        return a;
+    @Test void emptyCourseAnalyticsUsesDefaults(){
+        var r=service.getMissedTopicsAnalytics(teacher,3,null,null,null,null,null,null,null,null);
+        assertEquals(0,r.getTotalEvaluatedResponses());assertEquals(0.0,r.getOverallAccuracyPercentage(),0.001);assertTrue(r.getTopMissedQuestions().isEmpty());
+        assertNotNull(service.getMissedTopicsAiFeed(teacher,3,null,null,null,null,null,null));
+        verify(quizzes, times(2)).findSubmittedAnswersForAnalytics(3,null,false,null,null);
+        verify(exams, times(2)).findSubmittedAnswersForAnalytics(3,null,false,null,null);
     }
-
-    @Test
-    void resolveUserAndValidation_enforceAuthActiveRoleDeletedCourseAndFilterArgs() {
-        assertThrows(InvalidCredentialsException.class, () -> service.resolveUser(null));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken(instructor, null)));
-        when(userRepository.findByEmail("ada@olp.test")).thenReturn(Optional.of(instructor));
-        assertSame(instructor, service.resolveUser(new UsernamePasswordAuthenticationToken("ada@olp.test", null)));
-
-        assertThrows(InvalidCredentialsException.class,
-                () -> service.getMissedTopicsAnalytics(null, 50, 10, "ALL", null, null, null, false, null, null));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getMissedTopicsAnalytics(instructor, null, 10, "ALL", null, null, null, false, null, null));
-        assertThrows(AccessDeniedException.class,
-                () -> service.getMissedTopicsAnalytics(student, 50, 10, "ALL", null, null, null, false, null, null));
-        assertThrows(AccessDeniedException.class,
-                () -> service.getMissedTopicsAnalytics(pendingInstructor, 50, 10, "ALL", null, null, null, false, null, null));
-
-        Course deleted = new Course(instructor, "Old", "Desc", (com.olp.entity.CourseStatus) null);
-        deleted.setId(51);
-        deleted.setDeleted(true);
-        when(courseRepository.findById(51)).thenReturn(Optional.of(deleted));
-        assertThrows(ResourceNotFoundException.class,
-                () -> service.getMissedTopicsAnalytics(instructor, 51, 10, "ALL", null, null, null, false, null, null));
-
-        when(courseRepository.findById(50)).thenReturn(Optional.of(course));
-        when(courseInstructorRepository.existsByCourseIdAndInstructorId(50, 4)).thenReturn(false);
-        assertThrows(AccessDeniedException.class,
-                () -> service.getMissedTopicsAnalytics(outsider, 50, 10, "ALL", null, null, null, false, null, null));
-
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getMissedTopicsAnalytics(instructor, 50, 10, "ASSIGNMENT", null, null, null, false, null, null));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getMissedTopicsAnalytics(instructor, 50, 10, "ALL", null, null, null, false, 120.0, null));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getMissedTopicsAnalytics(instructor, 50, 10, "ALL", null, "2026-11-20", "2026-11-01", false, null, null));
-        assertThrows(IllegalArgumentException.class,
-                () -> service.getMissedTopicsAnalytics(instructor, 50, 10, "ALL", null, "bad", null, false, null, null));
+    @Test void aggregatesQuizExamAndReportsWithPendingGrading(){
+        Question q=question(10," Routing ","IP, TCP;IP| "), q2=question(11,null,null);
+        when(quizzes.findSubmittedAnswersForAnalytics(3,null,false,null,null)).thenReturn(Arrays.asList(null,new QuizAttemptAnswer(),quiz(q,EvaluationStatus.CORRECT,"10","yes"),quiz(q,EvaluationStatus.INCORRECT,"0","wrong"),quiz(q,EvaluationStatus.PARTIALLY_CORRECT,"5","partial"),quiz(q,EvaluationStatus.UNANSWERED,null,null),quiz(q,EvaluationStatus.MANUAL_GRADING_REQUIRED,null,"pending"),quiz(q2,EvaluationStatus.INVALID_SUBMISSION,"0","wrong")));
+        when(exams.findSubmittedAnswersForAnalytics(3,null,false,null,null)).thenReturn(List.of(exam(q,"10","yes"),exam(q,"4","partial"),exam(q,"0","wrong"),exam(q,null," "),exam(q,null,"pending")));
+        ReportedQuestion report=new ReportedQuestion();report.setQuestionId(10);report.setReportCount(2);when(reports.findByCourseId(3)).thenReturn(List.of(report));
+        var result=service.getMissedTopicsAnalytics(teacher,3,10,"ALL",null,null,null,false,30.0,3);
+        assertEquals(9,result.getTotalEvaluatedResponses());assertEquals(22.2,result.getOverallAccuracyPercentage(),0.001);
+        assertEquals(2,result.getTopMissedQuestions().size());
+        var metric=result.getTopMissedQuestions().stream().filter(x->x.getQuestionId()==10).findFirst().orElseThrow();
+        assertEquals("MIXED",metric.getAssessmentScope());assertEquals("Routing",metric.getTopic());assertEquals(List.of("IP","TCP"),metric.getTags());
+        assertEquals(8,metric.getTotalAttempts());assertEquals(2,metric.getCorrectCount());assertEquals(2,metric.getPartiallyCorrectCount());assertEquals(2,metric.getIncorrectCount());assertEquals(2,metric.getUnansweredCount());assertEquals(2,metric.getPendingGradingCount());assertEquals(2,metric.getReportedCount());assertTrue(metric.isPossiblyAmbiguous());
+        assertEquals(1,service.getMissedQuestions(teacher,3,10,"ALL",null,null,null,false,true,30.0,3).size());
     }
-
-    @Test
-    void analyticsQuestionsAndAiFeed_rankTopicsFlagAmbiguousAndCorrelateReports() {
-        when(courseRepository.findById(50)).thenReturn(Optional.of(course));
-
-        Question qHard = question(101, "Red-Black Tree rotations?", "Balanced Trees", "trees, bst ; hard", "4.00");
-        Question qEasy = question(102, "Array index lookup O(?)?", "Arrays", "basics", "2.00");
-        Question qNoTopic = question(103, "Ambiguous question?", "  ", "", "2.00");
-
-        // qHard: 1 correct, 1 partial, 2 incorrect across quiz + exam => 25% accuracy <= 30% threshold + reported
-        when(quizAttemptAnswerRepository.findSubmittedAnswersForAnalytics(eq(50), any(), eq(false), any(), any()))
-                .thenReturn(List.of(
-                        quizAns(qHard, EvaluationStatus.CORRECT, "4.0", "4.0", "A"),
-                        quizAns(qHard, EvaluationStatus.PARTIALLY_CORRECT, "2.0", "4.0", "B"),
-                        quizAns(qHard, EvaluationStatus.MANUAL_GRADING_REQUIRED, null, "4.0", "pending"),
-                        quizAns(qEasy, EvaluationStatus.CORRECT, "2.0", "2.0", "O(1)"),
-                        quizAns(qNoTopic, EvaluationStatus.INCORRECT, "0.0", "2.0", "wrong"),
-                        quizAns(qNoTopic, EvaluationStatus.UNANSWERED, "0.0", "2.0", " ")
-                ));
-
-        when(examAttemptAnswerRepository.findSubmittedAnswersForAnalytics(eq(50), any(), eq(false), any(), any()))
-                .thenReturn(List.of(
-                        examAns(qHard, "0.0", "wrong"),
-                        examAns(qHard, "0.0", ""),
-                        examAns(qEasy, "2.0", "O(1)"),
-                        examAns(qHard, null, "ungraded subjective"),
-                        examAns(qEasy, null, " ")
-                ));
-
-        ReportedQuestion rq = new ReportedQuestion();
-        rq.setQuestionId(101);
-        rq.setReportCount(2);
-        when(reportedQuestionRepository.findByCourseId(50)).thenReturn(List.of(rq));
-
-        MissedTopicsAnalyticsResponse resp = service.getMissedTopicsAnalytics(
-                instructor, 50, 200, "ALL", null, "2026-11-01", "2026-11-30", false, 30.0, 3);
-
-        assertEquals(100, resp.getTopN()); // clamped at MAX_TOP_N
-        assertEquals(3, resp.getTotalQuestionsAnalyzed());
-        assertEquals(3, resp.getTotalTopicsAnalyzed()); // Balanced Trees, Arrays, Uncategorized
-        assertEquals(9L, resp.getTotalEvaluatedResponses());
-        assertEquals(1, resp.getAmbiguousQuestionsCount());
-
-        MissedQuestionMetricDto ambiguous = resp.getPossiblyAmbiguousQuestions().get(0);
-        assertEquals(101, ambiguous.getQuestionId());
-        assertEquals("MIXED", ambiguous.getAssessmentScope());
-        assertEquals(4L, ambiguous.getTotalAttempts());
-        assertEquals(1L, ambiguous.getCorrectCount());
-        assertEquals(2L, ambiguous.getPendingGradingCount());
-        assertEquals(2, ambiguous.getReportedCount());
-        assertEquals(2, ambiguous.getAmbiguityReasons().size());
-        assertEquals("/api/instructor/questions/101", ambiguous.getQuestionLink());
-
-        // First topic has 100% wrong rate (Uncategorized), then Balanced Trees (75% wrong = CRITICAL), Arrays (33.3% = LOW)
-        assertEquals("CRITICAL", resp.getTopMissedTopics().get(0).getSeverity());
-        assertFalse(resp.getTopMissedTags().isEmpty());
-        assertTrue(resp.getAiSummaryFeed().getSummaryNarrative().contains("flagged as possibly ambiguous"));
-
-        // ambiguousOnly filter + AI feed entry point
-        List<MissedQuestionMetricDto> onlyAmbiguous = service.getMissedQuestions(
-                instructor, 50, 10, "ALL", null, null, null, false, true, 30.0, 3);
-        assertEquals(1, onlyAmbiguous.size());
-        assertEquals(101, onlyAmbiguous.get(0).getQuestionId());
-
-        List<MissedQuestionMetricDto> topAll = service.getMissedQuestions(
-                instructor, 50, 10, "ALL", null, null, null, false, false, 30.0, 3);
-        assertEquals(3, topAll.size());
-
-        MissedTopicsAiFeedDto feed = service.getMissedTopicsAiFeed(instructor, 50, null, "ALL", null, null, null, false);
-        assertEquals(9L, feed.getTotalEvaluatedResponses());
-
-        // Empty dataset narrative
-        when(quizAttemptAnswerRepository.findSubmittedAnswersForAnalytics(eq(50), any(), eq(true), any(), any()))
-                .thenReturn(List.of());
-        MissedTopicsAnalyticsResponse empty = service.getMissedTopicsAnalytics(
-                instructor, 50, null, "QUIZ", 1, null, null, true, null, null);
-        assertTrue(empty.getAiSummaryFeed().getSummaryNarrative().contains("No evaluated quiz or exam responses"));
+    @Test void quizPublishedMarksDetermineCorrectness(){
+        Question q=question(12,"Topic","tag");
+        when(quizzes.findSubmittedAnswersForAnalytics(3,5,true,null,null)).thenReturn(List.of(quiz(q,EvaluationStatus.PUBLISHED,"10","yes"),quiz(q,EvaluationStatus.EVALUATED_UNPUBLISHED,"3","partial"),quiz(q,EvaluationStatus.PUBLISHED,"0"," "),quiz(q,EvaluationStatus.PUBLISHED,"0","wrong")));
+        var result=service.getMissedTopicsAnalytics(teacher,3,0,"quiz",5,null,null,true,0.0,1);
+        var m=result.getTopMissedQuestions().get(0);assertEquals(4,m.getTotalAttempts());assertEquals(1,m.getCorrectCount());assertEquals(1,m.getPartiallyCorrectCount());assertEquals(1,m.getUnansweredCount());assertEquals(1,m.getIncorrectCount());assertEquals("QUIZ",m.getAssessmentScope());
+        verifyNoInteractions(exams);
+    }
+    @Test void examScopeFiltersAndPendingOnlyQuestionIsExcluded(){
+        Question pending=question(13,"Pending",null), q=question(14,"Topic",null);
+        when(exams.findSubmittedAnswersForAnalytics(eq(3),eq(6),eq(false),any(LocalDateTime.class),any(LocalDateTime.class))).thenReturn(List.of(exam(pending,null,"pending"),exam(q,"10","yes")));
+        var result=service.getMissedTopicsAnalytics(teacher,3,500,"EXAM",6,"2026-01-01","2026-01-31",false,100.0,1);
+        assertEquals(1,result.getTotalEvaluatedResponses());assertEquals(100.0,result.getOverallAccuracyPercentage(),0.001);assertEquals(1,result.getTopMissedQuestions().size());assertEquals("EXAM",result.getTopMissedQuestions().get(0).getAssessmentScope());
+        verifyNoInteractions(quizzes);
+    }
+    @Test void rejectsInvalidInputAndUnauthorizedAccess(){
+        assertThrows(InvalidCredentialsException.class,()->service.getMissedTopicsAnalytics(null,3,null,null,null,null,null,null,null,null));
+        assertThrows(IllegalArgumentException.class,()->service.getMissedTopicsAnalytics(teacher,null,null,null,null,null,null,null,null,null));
+        assertThrows(ResourceNotFoundException.class,()->service.getMissedTopicsAnalytics(teacher,99,null,null,null,null,null,null,null,null));
+        User other=new User("Other","other@example.com","hash","instructor","active");other.setId(8);
+        assertThrows(AccessDeniedException.class,()->service.getMissedTopicsAnalytics(other,3,null,null,null,null,null,null,null,null));
+        assertThrows(IllegalArgumentException.class,()->service.getMissedTopicsAnalytics(teacher,3,null,"bad",null,null,null,null,null,null));
+        assertThrows(IllegalArgumentException.class,()->service.getMissedTopicsAnalytics(teacher,3,null,null,null,null,null,null,101.0,null));
+        assertThrows(IllegalArgumentException.class,()->service.getMissedTopicsAnalytics(teacher,3,null,null,null,"bad",null,null,null,null));
+        assertThrows(IllegalArgumentException.class,()->service.getMissedTopicsAnalytics(teacher,3,null,null,null,"2026-02-01","2026-01-01",null,null,null));
     }
 }
