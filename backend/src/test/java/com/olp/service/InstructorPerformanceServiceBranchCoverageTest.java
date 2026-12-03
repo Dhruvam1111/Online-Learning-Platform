@@ -154,7 +154,17 @@ class InstructorPerformanceServiceBranchCoverageTest {
         qaNull.setId(10);
         qaNull.setStudent(null);
         qaNull.setObtainedMarks(null);
-        when(quizAttemptRepository.findPublishedAttemptsByQuizId(1)).thenReturn(List.of(qaNull));
+        QuizAttempt qaNoStudentWithMarks = new QuizAttempt();
+        qaNoStudentWithMarks.setId(1001);
+        qaNoStudentWithMarks.setStudent(null);
+        qaNoStudentWithMarks.setObtainedMarks(BigDecimal.TEN);
+        when(quizAttemptRepository.findPublishedAttemptsByQuizId(1)).thenReturn(Arrays.asList(qaNull, qaNoStudentWithMarks));
+
+        Quiz qEmptyOverview = new Quiz();
+        qEmptyOverview.setId(99);
+        qEmptyOverview.setTitle("QEmpty");
+        qEmptyOverview.setCourse(course);
+        when(quizAttemptRepository.findPublishedAttemptsByQuizId(99)).thenReturn(Collections.emptyList());
 
         Quiz qZeroMarks = new Quiz();
         qZeroMarks.setId(2);
@@ -198,11 +208,11 @@ class InstructorPerformanceServiceBranchCoverageTest {
         eZeroMarks.setPassingMarks(BigDecimal.valueOf(50));
         when(examAttemptRepository.findPublishedAttemptsByExamId(4)).thenReturn(Collections.emptyList());
 
-        when(quizRepository.findByCourseIdOrderByCreatedAtDesc(100)).thenReturn(Arrays.asList(qNullMarks, qZeroMarks));
+        when(quizRepository.findByCourseIdOrderByCreatedAtDesc(100)).thenReturn(Arrays.asList(qNullMarks, qZeroMarks, qEmptyOverview));
         when(examRepository.findByCourseId(100)).thenReturn(Arrays.asList(eNullMarks, eZeroMarks));
 
         CourseAssessmentsOverviewResponse overview = service.getCourseAssessmentsOverview(100, instructor);
-        assertEquals(4, overview.getTotalAssessments());
+        assertEquals(5, overview.getTotalAssessments());
         assertEquals(100.0, overview.getOverallAveragePassRate());
 
         // Quiz belongs to another course or null course
@@ -289,7 +299,17 @@ class InstructorPerformanceServiceBranchCoverageTest {
         assertEquals(0, emptyPage.getTotalElements());
         assertTrue(emptyPage.isLast());
 
-        // Quiz wrong course throws in getStudentsPerformanceForAssessment and getStudentAttemptsForAssessment
+        // Page beyond totalElements when totalPages > 0 -> isLast true
+        PageResponse<StudentAssessmentPerformanceDto> beyondPage = service.getStudentsPerformanceForAssessment(
+                100, "QUIZ", 5, null, 5, 1, instructor);
+        assertTrue(beyondPage.isLast());
+        assertTrue(beyondPage.getContent().isEmpty());
+
+        // Zero totalMarks in quiz stats
+        quiz.setTotalMarks(BigDecimal.ZERO);
+        assertEquals(3, service.getStudentsPerformanceForAssessment(100, "QUIZ", 5, null, 0, 10, instructor).getTotalElements());
+
+        // Quiz wrong course (null course and mismatched courseId) throws in getStudentsPerformanceForAssessment and getStudentAttemptsForAssessment
         Quiz otherQuiz = new Quiz();
         otherQuiz.setId(6);
         otherQuiz.setCourse(null);
@@ -297,6 +317,14 @@ class InstructorPerformanceServiceBranchCoverageTest {
         assertThrows(ResourceNotFoundException.class,
                 () -> service.getStudentsPerformanceForAssessment(100, "QUIZ", 6, null, 0, 10, instructor));
         when(userRepository.findById(10)).thenReturn(Optional.of(student1));
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.getStudentAttemptsForAssessment(100, "QUIZ", 6, 10, instructor));
+
+        Course otherCourse = new Course();
+        otherCourse.setId(888);
+        otherQuiz.setCourse(otherCourse);
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.getStudentsPerformanceForAssessment(100, "QUIZ", 6, null, 0, 10, instructor));
         assertThrows(ResourceNotFoundException.class,
                 () -> service.getStudentAttemptsForAssessment(100, "QUIZ", 6, 10, instructor));
     }
@@ -340,19 +368,25 @@ class InstructorPerformanceServiceBranchCoverageTest {
         assertFalse(examPage.getContent().get(0).isPassed());
         assertNull(examPage.getContent().get(0).getBestPercentage());
 
+        exam.setMaxMarks(BigDecimal.ZERO);
+        assertEquals(1, service.getStudentsPerformanceForAssessment(100, "EXAM", 50, null, 0, 10, instructor).getTotalElements());
+        exam.setMaxMarks(null);
+
         // Student course report: quiz with 0 attempts, quiz with null marks, exam with fail marks, exam with 0 attempts
         Quiz qEmpty = new Quiz();
         qEmpty.setId(61);
         qEmpty.setTitle("QEmpty");
+        qEmpty.setTotalMarks(BigDecimal.ZERO);
         Quiz qNullMarks = new Quiz();
         qNullMarks.setId(62);
         qNullMarks.setTitle("QNull");
-        qNullMarks.setTotalMarks(BigDecimal.valueOf(100));
+        qNullMarks.setTotalMarks(null);
         qNullMarks.setPassingMarks(BigDecimal.valueOf(50));
 
         Exam eEmpty = new Exam();
         eEmpty.setId(71);
         eEmpty.setTitle("EEmpty");
+        eEmpty.setMaxMarks(BigDecimal.ZERO);
 
         when(quizRepository.findByCourseIdOrderByCreatedAtDesc(100)).thenReturn(Arrays.asList(qEmpty, qNullMarks));
         when(examRepository.findByCourseId(100)).thenReturn(Arrays.asList(eEmpty, exam));

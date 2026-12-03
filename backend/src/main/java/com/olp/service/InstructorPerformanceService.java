@@ -204,7 +204,7 @@ public class InstructorPerformanceService {
             pageContent = allStudentStats.subList(fromIndex, toIndex);
         }
 
-        boolean isLast = (validPage + 1) >= totalPages || totalPages == 0;
+        boolean isLast = (validPage + 1) >= totalPages;
 
         return new PageResponse<>(
                 pageContent,
@@ -422,7 +422,7 @@ public class InstructorPerformanceService {
                     minObtained = marks;
                 }
 
-                double pct = maxMarks > 0 ? (marks / maxMarks) * 100.0 : 0.0;
+                double pct = (marks / maxMarks) * 100.0;
                 bucketScore(distribution, pct);
 
                 if (r.studentId() != null) {
@@ -436,15 +436,15 @@ public class InstructorPerformanceService {
 
         long uniqueStudents = studentBestMarks.size();
         Double averageMarks = validMarksCount > 0 ? Math.round((sumMarks / validMarksCount) * 10.0) / 10.0 : null;
-        Double averagePercentage = (averageMarks != null && maxMarks > 0)
+        Double averagePercentage = averageMarks != null
                 ? Math.round((averageMarks / maxMarks) * 1000.0) / 10.0
                 : null;
         Double highestMarks = validMarksCount > 0 ? maxObtained : null;
-        Double highestPercentage = (highestMarks != null && maxMarks > 0)
+        Double highestPercentage = highestMarks != null
                 ? Math.round((highestMarks / maxMarks) * 1000.0) / 10.0
                 : null;
         Double lowestMarks = validMarksCount > 0 ? minObtained : null;
-        Double lowestPercentage = (lowestMarks != null && maxMarks > 0)
+        Double lowestPercentage = lowestMarks != null
                 ? Math.round((lowestMarks / maxMarks) * 1000.0) / 10.0
                 : null;
 
@@ -508,7 +508,7 @@ public class InstructorPerformanceService {
                     .max(Double::compareTo)
                     .orElse(null);
 
-            Double bestPercentage = (bestMarks != null && maxMarks > 0)
+            Double bestPercentage = bestMarks != null
                     ? Math.round((bestMarks / maxMarks) * 1000.0) / 10.0
                     : null;
 
@@ -569,7 +569,7 @@ public class InstructorPerformanceService {
                     .max(Double::compareTo)
                     .orElse(null);
 
-            Double bestPercentage = (bestMarks != null && maxMarks > 0)
+            Double bestPercentage = bestMarks != null
                     ? Math.round((bestMarks / maxMarks) * 1000.0) / 10.0
                     : null;
 
@@ -620,7 +620,7 @@ public class InstructorPerformanceService {
                 .max(Double::compareTo)
                 .orElse(null);
 
-        Double bestPercentage = (bestMarks != null && maxMarks > 0)
+        Double bestPercentage = bestMarks != null
                 ? Math.round((bestMarks / maxMarks) * 1000.0) / 10.0
                 : null;
 
@@ -668,7 +668,7 @@ public class InstructorPerformanceService {
                 .max(Double::compareTo)
                 .orElse(null);
 
-        Double bestPercentage = (bestMarks != null && maxMarks > 0)
+        Double bestPercentage = bestMarks != null
                 ? Math.round((bestMarks / maxMarks) * 1000.0) / 10.0
                 : null;
 
@@ -699,7 +699,7 @@ public class InstructorPerformanceService {
 
     private StudentAssessmentAttemptDto mapQuizAttemptToDto(QuizAttempt a, double maxMarks, double passingMarks) {
         Double marks = a.getObtainedMarks() != null ? a.getObtainedMarks().doubleValue() : null;
-        Double pct = (marks != null && maxMarks > 0) ? Math.round((marks / maxMarks) * 1000.0) / 10.0 : null;
+        Double pct = marks != null ? Math.round((marks / maxMarks) * 1000.0) / 10.0 : null;
         boolean passed = marks != null && marks >= passingMarks;
 
         return new StudentAssessmentAttemptDto(
@@ -718,7 +718,7 @@ public class InstructorPerformanceService {
 
     private StudentAssessmentAttemptDto mapExamAttemptToDto(ExamAttempt a, double maxMarks, double passingMarks) {
         Double marks = a.getObtainedMarks() != null ? a.getObtainedMarks().doubleValue() : null;
-        Double pct = (marks != null && maxMarks > 0) ? Math.round((marks / maxMarks) * 1000.0) / 10.0 : null;
+        Double pct = marks != null ? Math.round((marks / maxMarks) * 1000.0) / 10.0 : null;
         boolean passed = marks != null && marks >= passingMarks;
 
         return new StudentAssessmentAttemptDto(

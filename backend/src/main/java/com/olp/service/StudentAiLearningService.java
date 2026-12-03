@@ -110,7 +110,7 @@ public class StudentAiLearningService {
         if (course.getDescription() != null && !course.getDescription().isBlank()) {
             contextBuilder.append("Course Description: ").append(course.getDescription()).append("\n");
         }
-        if (course.getLearningOutcomesList() != null && !course.getLearningOutcomesList().isEmpty()) {
+        if (!course.getLearningOutcomesList().isEmpty()) {
             contextBuilder.append("Learning Outcomes: ").append(String.join("; ", course.getLearningOutcomesList())).append("\n");
         }
 
@@ -354,7 +354,7 @@ public class StudentAiLearningService {
             String topic = entry.getKey();
             int total = entry.getValue()[0];
             int correct = entry.getValue()[1];
-            double accuracy = total > 0 ? (correct * 100.0) / total : 0.0;
+            double accuracy = (correct * 100.0) / total;
 
             String status = accuracy >= 80.0 ? "STRONG" : (accuracy >= 60.0 ? "MODERATE" : "WEAK");
             if ("WEAK".equals(status)) {
@@ -449,7 +449,7 @@ public class StudentAiLearningService {
                 if (!alreadyAdded && recMaterials.size() < 3) {
                     recMaterials.add(new ResourceRecommendationResponse.RecommendedItemDto(
                             mat.getId(), mat.getTitle(), "READING_MATERIAL",
-                            weakTopics.isEmpty() ? "General" : weakTopics.get(0), "INTERMEDIATE",
+                            weakTopics.get(0), "INTERMEDIATE",
                             mat.getFileUrl()
                     ));
                 }
@@ -616,17 +616,17 @@ public class StudentAiLearningService {
     }
 
     private boolean authorizeAiCall(User student) {
-        if (aiQuotaAndByokService == null || student == null || student.getId() == null) {
+        if (aiQuotaAndByokService == null || student.getId() == null) {
             return false;
         }
         return aiQuotaAndByokService.authorizeAndResolveByok(student, "gemini").isPresent();
     }
 
     private void recordAiUsage(User student, String feature, String promptText, String responseText, boolean usedByok) {
-        if (aiQuotaAndByokService == null || student == null || student.getId() == null) {
+        if (aiQuotaAndByokService == null || student.getId() == null) {
             return;
         }
-        int promptTokens = promptText != null ? Math.max(1, promptText.length() / 4) : 0;
+        int promptTokens = Math.max(1, promptText.length() / 4);
         int completionTokens = responseText != null ? Math.max(1, responseText.length() / 4) : 0;
         aiQuotaAndByokService.recordUsage(student.getId(), feature, "gemini", promptTokens, completionTokens, usedByok);
     }

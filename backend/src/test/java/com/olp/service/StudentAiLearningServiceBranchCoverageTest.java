@@ -202,8 +202,46 @@ class StudentAiLearningServiceBranchCoverageTest {
         when(lectureMaterialRepository.existsByIdAndCourseId(77, 100)).thenReturn(true);
         fullService.askAssistant(instructor, matReq);
 
-        // MATERIAL with null contextId
+        // MATERIAL with null contextId, LECTURE with null contextId, LESSON with null contextId
         matReq.setContextId(null);
+        fullService.askAssistant(instructor, matReq);
+
+        AiAskRequest lecNoId = new AiAskRequest();
+        lecNoId.setCourseId(100);
+        lecNoId.setContextType("LECTURE");
+        lecNoId.setPrompt("Explain");
+        fullService.askAssistant(instructor, lecNoId);
+
+        AiAskRequest lessonNoId = new AiAskRequest();
+        lessonNoId.setCourseId(100);
+        lessonNoId.setContextType("LESSON");
+        lessonNoId.setPrompt("Explain");
+        fullService.askAssistant(instructor, lessonNoId);
+
+        // LECTURE with empty materials, learningOutcomes non-empty, and user with null id
+        course.setLearningOutcomes("[\"Outcome 1\"]");
+        when(lectureMaterialRepository.findByLectureIdAndDeletedAtIsNullOrderByOrderIndexAscIdAsc(56))
+                .thenReturn(Collections.emptyList());
+        User noIdInst = new User();
+        noIdInst.setId(null);
+        noIdInst.setRole("INSTRUCTOR");
+        fullService.askAssistant(noIdInst, lecNullReq);
+
+        // LESSON with empty notes and null extractedText, and synthesisRepository == null
+        when(notesDocumentRepository.findByLessonIdOrderByCreatedAtDesc(88)).thenReturn(Collections.emptyList());
+        fullService.askAssistant(instructor, lessonReq);
+        noteDoc.setExtractedText(null);
+        when(notesDocumentRepository.findByLessonIdOrderByCreatedAtDesc(88)).thenReturn(List.of(noteDoc));
+        StudentAiLearningService noSynService = new StudentAiLearningService(
+                courseRepository, enrollmentRepository, lectureRepository, lectureMaterialRepository,
+                questionRepository, quizAttemptAnswerRepository, examAttemptRepository, aiLearningQueryRepository,
+                llmOrchestrationService, lessonRepository, notesDocumentRepository, null
+        );
+        noSynService.askAssistant(instructor, lessonReq);
+
+        // MATERIAL not found (null)
+        when(lectureMaterialRepository.findByIdAndDeletedAtIsNull(77)).thenReturn(Optional.empty());
+        matReq.setContextId(77);
         fullService.askAssistant(instructor, matReq);
     }
 
@@ -232,6 +270,13 @@ class StudentAiLearningServiceBranchCoverageTest {
 
         AiSummaryResponse res = fullService.generateSummary(instructor, req);
         assertEquals("From LLM", res.getSummary());
+
+        // blank description + null description + minimalService (llmOrchestrationService == null)
+        course.setDescription("   ");
+        minimalService.generateSummary(instructor, req);
+        course.setDescription(null);
+        AiSummaryResponse minRes = minimalService.generateSummary(instructor, req);
+        assertNotNull(minRes.getSummary());
     }
 
     @Test
@@ -292,8 +337,15 @@ class StudentAiLearningServiceBranchCoverageTest {
         aBlankTopic.setQuestion(qBlankTopic);
         aBlankTopic.setEvaluationStatus(EvaluationStatus.INCORRECT);
 
+        Question qNullTopic = new Question();
+        qNullTopic.setTopic(null);
+        QuizAttemptAnswer aNullTopic = new QuizAttemptAnswer();
+        aNullTopic.setQuestion(qNullTopic);
+        aNullTopic.setEvaluationStatus(EvaluationStatus.INCORRECT);
+        aNullTopic.setAwardedMarks(null);
+
         when(quizAttemptAnswerRepository.findStudentAnswersByCourse(10, 100))
-                .thenReturn(Arrays.asList(aStrong, aMod1, aMod2, aMod3, aNullQuestion, aBlankTopic));
+                .thenReturn(Arrays.asList(aStrong, aMod1, aMod2, aMod3, aNullQuestion, aBlankTopic, aNullTopic));
 
         WeakTopicsResponse weak = fullService.identifyWeakTopics(student, 100);
         assertEquals(List.of("General"), weak.getWeakTopics());
@@ -330,10 +382,25 @@ class StudentAiLearningServiceBranchCoverageTest {
         assertEquals(3, rec.getRecommendedLectures().size());
         assertEquals(3, rec.getRecommendedMaterials().size());
         assertEquals(5, rec.getRecommendedPracticeQuestions().size());
+
+        // >3 matching materials (skips fallback loop) + empty weakTopics fallback
+        LectureMaterial mm1 = new LectureMaterial(); mm1.setId(11); mm1.setTitle("General M1");
+        LectureMaterial mm2 = new LectureMaterial(); mm2.setId(12); mm2.setTitle("General M2");
+        LectureMaterial mm3 = new LectureMaterial(); mm3.setId(13); mm3.setTitle("General M3");
+        LectureMaterial mm4 = new LectureMaterial(); mm4.setId(14); mm4.setTitle("General M4");
+        when(lectureMaterialRepository.findActiveMaterialsByCourseId(100))
+                .thenReturn(Arrays.asList(mm1, mm2, mm3, mm4));
+        assertEquals(3, fullService.recommendLearningResources(student, 100).getRecommendedMaterials().size());
+
+        when(quizAttemptAnswerRepository.findStudentAnswersByCourse(10, 100)).thenReturn(Collections.emptyList());
+        when(lectureMaterialRepository.findActiveMaterialsByCourseId(100))
+                .thenReturn(Arrays.asList(mm1, mm2, mm3, mm4));
+        assertEquals(3, fullService.recommendLearningResources(student, 100).getRecommendedMaterials().size());
     }
 
     @Test
     void askWithPdfRag_branches() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> fullService.askAssistantWithPdf(student, 100, null, null, null, null));
         assertThrows(IllegalArgumentException.class, () -> fullService.askAssistantWithPdf(student, 100, "   ", null, null, null));
         when(courseRepository.findById(100)).thenReturn(Optional.of(course));
 
@@ -355,13 +422,13 @@ class StudentAiLearningServiceBranchCoverageTest {
         lesson.setContentUrl("https://youtu.be/dQw4w9WgXcQ");
         when(lessonRepository.findById(90)).thenReturn(Optional.of(lesson));
         RagAskResponse ragLlm = new RagAskResponse();
-        ragLlm.setAnswer("Answer");
+        ragLlm.setAnswer(null);
         when(llmOrchestrationService.askWithPdfRag(any(), any(), any(), eq("dQw4w9WgXcQ"), eq("Lesson 90"), any(), eq("Transcript")))
                 .thenReturn(ragLlm);
         when(llmOrchestrationService.generateFollowUps(any(), any(), any())).thenReturn(List.of("F1"));
 
         RagAskResponse r1 = fullService.askAssistantWithPdf(instructor, 100, "Explain", null, 90, emptyFile);
-        assertEquals("Answer", r1.getAnswer());
+        assertNull(r1.getAnswer());
 
         // Course fallback with null lectures and minimalService (llmOrchestrationService == null)
         when(lectureRepository.findByCourseIdOrderByOrderIndexAsc(100)).thenReturn(null);
