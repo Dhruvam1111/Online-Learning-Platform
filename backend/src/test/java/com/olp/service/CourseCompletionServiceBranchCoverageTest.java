@@ -201,4 +201,42 @@ class CourseCompletionServiceBranchCoverageTest {
         assertEquals(1, fullService.getIssuedCertificatesList(instructor, null, null, null).size());
         assertTrue(bareService.getIssuedCertificatesList(instructor, null, null, null).isEmpty());
     }
+
+    @Test
+    void evaluateAndCertLock_remainingNullAndMandatoryBranches() {
+        // evaluate with mandatory lesson & quiz satisfied vs missing, quiz passing percentage, etc.
+        when(enrollmentRepository.existsByStudentIdAndCourseId(2, 100)).thenReturn(true);
+        CourseCompletionCriteria criteria = new CourseCompletionCriteria(course);
+        criteria.setMinLessonCompletionPercentage(null); // defaults to 100.0
+        criteria.setMandatoryLessonIdList(List.of(10));
+        criteria.setMandatoryQuizIdList(List.of(20));
+        criteria.setMinQuizPassingMarks(BigDecimal.valueOf(5));
+        criteria.setMinQuizPassingPercentage(BigDecimal.valueOf(50));
+        criteria.setRequireAllQuizzesPassed(true);
+        criteria.setLocked(true);
+        when(completionCriteriaRepository.findByCourseId(100)).thenReturn(Optional.of(criteria));
+
+        Lesson l1 = new Lesson();
+        l1.setId(10);
+        l1.setTitle("L1");
+        when(lessonRepository.findByCourseId(100)).thenReturn(List.of(l1));
+        when(lessonProgressRepository.countCompletedByStudentIdAndLessonIds(eq(2), anySet())).thenReturn(0L);
+        when(lessonProgressRepository.findCompletedLessonIdsByStudentId(eq(2), anySet())).thenReturn(Collections.emptyList());
+
+        Quiz q1 = new Quiz();
+        q1.setId(20);
+        q1.setTitle("Q1");
+        q1.setPassingMarks(BigDecimal.valueOf(5));
+        q1.setTotalMarks(BigDecimal.TEN);
+        when(quizRepository.findByCourseIdOrderByCreatedAtDesc(100)).thenReturn(List.of(q1));
+        when(quizAttemptRepository.findByQuizIdAndStudentIdAndStatusOrderByAttemptNumberDesc(20, 2, QuizAttemptStatus.SUBMITTED))
+                .thenReturn(Collections.emptyList());
+
+        var eval = fullService.evaluate(student, course);
+        assertFalse(eval.isEligible());
+
+        // bareService evaluate & isCriteriaLocked when courseId == null
+        assertFalse(bareService.isCriteriaLocked(null));
+        assertNotNull(bareService.evaluate(student, course));
+    }
 }
