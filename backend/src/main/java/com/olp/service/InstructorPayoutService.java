@@ -209,6 +209,10 @@ public class InstructorPayoutService {
         bank.validate();
         return withdraw(instructor,bank);
     }
+    /** Razorpay Checkout only collects money, so earnings must never be marked paid by a simulated transfer. */
+    private void requireSimulator(){
+        if(gateway!=null && gateway.isLive())throw new IllegalStateException("Automatic payouts are only available in the payment simulator. Pay instructors outside the platform.");
+    }
     @Transactional
     public java.util.Map<String,Object> withdrawSavedAccount(User instructor){
         if(instructor==null || !"instructor".equals(instructor.getRole()))throw new AccessDeniedException("Instructor required.");
@@ -216,6 +220,7 @@ public class InstructorPayoutService {
         return withdraw(instructor,null);
     }
     private java.util.Map<String,Object> withdraw(User instructor,com.olp.dto.BankPayoutRequest bank){
+        requireSimulator();
         List<InstructorEarning> unpaidEarnings=earningRepository.findByInstructorIdOrderByCreatedAtDesc(instructor.getId()).stream().filter(e -> "unpaid".equalsIgnoreCase(e.getPayoutStatus())).collect(Collectors.toList());
         unpaidEarnings.removeIf(e -> !payable(e));
         return settleEligible(instructor,unpaidEarnings,bank);

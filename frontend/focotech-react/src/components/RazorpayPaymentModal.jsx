@@ -1,6 +1,10 @@
 import useModalAccessibility from '../hooks/useModalAccessibility';
 import React, { useState, useEffect, useRef } from 'react';
 import api, { paymentAPI } from '../services/api';
+import { openRazorpayCheckout } from '../utils/razorpayCheckout';
+
+// The server closes unpaid orders after 15 minutes; stop taking payment a minute earlier.
+const PAYMENT_WINDOW_SECONDS = 14 * 60;
 
 /**
  * Enterprise Payment Gateway Checkout Modal
@@ -9,7 +13,7 @@ import api, { paymentAPI } from '../services/api';
  * 
  * Features:
  * - 2-Column Responsive Split Layout (Summary & Invoice Ledger + Multi-Instrument Form)
- * - Simulated card and UPI checkout (no real money movement)
+ * - Razorpay Checkout when the server enables it; otherwise simulated card and UPI checkout
  * - Dynamic NPCI UPI QR Code Generation & Scanning via Google ZXing
  * - Stripe Elements-style Single-Line Card Component with Brand Detection (Visa/Mastercard/RuPay)
  * - Popular Indian NetBanking Selection Grid
@@ -67,6 +71,9 @@ function CheckoutContent({ course, onClose, onSuccess }) {
     return () => { live = false; clearInterval(timer); };
   }, []);
   const pendingOrder = useRef(null);
+  const orderOpenedAt = useRef(0);
+  // Outlives the order, so a closed order never brings the simulator controls back.
+  const [isRazorpay, setIsRazorpay] = useState(false);
   const [qrCodeData, setQrCodeData] = useState(null);
   const [loadingOrder, setLoadingOrder] = useState(true);
 
@@ -155,11 +162,13 @@ function CheckoutContent({ course, onClose, onSuccess }) {
         basePrice,
         'INR',
         appliedCoupon ? appliedCoupon.code : null,
-        useWallet, null, policyAccepted ? 'refund-2026-11-v1' : null, displayCurrency
+        useWallet, null, policyAccepted ? orderData?.refundPolicyVersion ?? null : null, displayCurrency
       );
 
       const order = res.data;
       pendingOrder.current = order.status === 'success' ? null : order.orderId;
+      orderOpenedAt.current = Date.now();
+      setIsRazorpay(order.provider === 'razorpay');
       setOrderData(order);
 
       // If fully covered by coupon/wallet, order is immediately confirmed
@@ -179,7 +188,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
       }
 
       // QR generation must not block card or bank checkout readiness.
-      paymentAPI.getUpiQr(order.orderId).then(({ data }) => {
+      if (order.provider !== 'razorpay') paymentAPI.getUpiQr(order.orderId).then(({ data }) => {
         if (pendingOrder.current === order.orderId) setQrCodeData(data);
       }).catch(() => {});
 
@@ -229,6 +238,69 @@ function CheckoutContent({ course, onClose, onSuccess }) {
     if (!policyAccepted || !orderData?.orderId) throw new Error('Read and accept the refund policy before paying.');
     await api.post(`/payments/orders/${orderData.orderId}/policy-acceptance`, { policyVersion: orderData.refundPolicyVersion });
   };
+  const completeCheckout = (settled) => {
+    pendingOrder.current = null;
+    setStatus('success');
+    setCompletedOrder(settled);
+    onSuccess?.(settled);
+  };
+
+  const handleRazorpayPay = async () => {
+    if (!orderData) return;
+    const secondsLeft = Math.floor(PAYMENT_WINDOW_SECONDS - (Date.now() - orderOpenedAt.current) / 1000);
+    if (secondsLeft < 60) {
+      await initCheckout();
+      if (pendingOrder.current) setErrorMessage('Your order timed out, so we refreshed it. Review the total and pay again.');
+      return;
+    }
+    setStatus('processing');
+    setErrorMessage('');
+    setStepMessage('Complete your payment in the Razorpay window...');
+    let result;
+    try {
+      await acceptPolicy();
+      result = await openRazorpayCheckout(orderData, secondsLeft);
+    } catch (err) {
+      setStatus('failed');
+      setErrorMessage(err.response?.data?.message || err.message || 'Razorpay Checkout could not be opened.');
+      return;
+    }
+    if (!result) {
+      setStatus('idle');
+      setErrorMessage('Payment was not completed. You can try again.');
+      return;
+    }
+
+    // Money may have moved, so closing this dialog must no longer cancel the order.
+    pendingOrder.current = null;
+    setStepMessage('Verifying your payment...');
+    try {
+      const { data } = await paymentAPI.verify(orderData.orderId, result.razorpay_payment_id, result.razorpay_signature);
+      completeCheckout(data);
+      return;
+    } catch (err) {
+      const code = err.response?.status;
+      if (code && code < 500) {
+        setStatus('failed');
+        setErrorMessage(err.response.data?.message || 'Payment verification failed.');
+        setOrderData(null);
+        return;
+      }
+    }
+    // The webhook settles the order even when this verification request is interrupted.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      const current = await paymentAPI.getOrderStatus(orderData.orderId).catch(() => null);
+      if (current?.data?.status === 'success') {
+        completeCheckout(current.data);
+        return;
+      }
+    }
+    setStatus('failed');
+    setErrorMessage('We are still confirming your payment. Do not pay again; check your purchase history in a few minutes.');
+    setOrderData(null);
+  };
+
   const handleGatewayPay = async () => {
     if (!orderData) return;
     setStatus('processing');
@@ -416,10 +488,10 @@ function CheckoutContent({ course, onClose, onSuccess }) {
               <span className="material-symbols-outlined text-white text-[19px]">lock</span>
             </div>
             <div>
-              <p className="text-xs text-[#6d635c]">Simulation only. Do not use real financial details.</p>
+              <p className="text-xs text-[#6d635c]">{isRazorpay ? 'Secure payment by Razorpay' : 'Simulation only. Do not use real financial details.'}</p>
               <div className="flex items-center gap-2">
                 <span className="font-extrabold text-[15px] text-[#1e1916] leading-none">
-                  Focotech Demo Checkout
+                  {isRazorpay ? 'Focotech Checkout' : 'Focotech Demo Checkout'}
                 </span>
               </div>
             </div>
@@ -698,11 +770,11 @@ function CheckoutContent({ course, onClose, onSuccess }) {
 
                   <section aria-label="Refund and cancellation policy" className="rounded-xl border p-3 text-xs space-y-2">
                     <h3 className="font-bold">Refund and cancellation policy</h3>
-                    <p>{orderData?.refundPolicy || 'Full or partial refunds may be requested within 30 days. Approved simulated refunds restore the original sources and revoke course access. Exceptional refunds require admin approval. No real money moves.'}</p>
-                    <p>Policy version: {orderData?.refundPolicyVersion || 'refund-2026-11-v1'}</p>
+                    <p>{orderData?.refundPolicy || 'Loading refund policy…'}</p>
+                    <p>Policy version: {orderData?.refundPolicyVersion || 'Loading…'}</p>
                     <label className="flex items-start gap-2"><input type="checkbox" checked={policyAccepted} disabled={status === 'processing'} onChange={e => setPolicyAccepted(e.target.checked)} /> I have read the refund policy and approve the displayed total.</label>
                   </section>
-                  <section aria-label="Currency estimate" className="rounded-xl border p-3 text-xs space-y-2">
+                  {!isRazorpay && <section aria-label="Currency estimate" className="rounded-xl border p-3 text-xs space-y-2">
                     <label>Simulated gateway currency <select aria-label="Simulated gateway currency" disabled={useWallet || loadingOrder || status === 'processing'} value={displayCurrency} onChange={e => { setDisplayCurrency(e.target.value); setPolicyAccepted(false); }}>
                       {['INR','USD','EUR','GBP','AED','SGD'].map(code => <option key={code}>{code}</option>)}
                     </select></label>
@@ -710,7 +782,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                     <p>Demo gateway charge: {orderData?.settlementCurrency || 'INR'} {Number(orderData?.settlementAmount ?? 0).toFixed(2)}</p>
                     <p>FX rounding in INR: {Number(orderData?.fxRoundingInr ?? 0).toFixed(4)}</p>
                     <p>Rates are simulated. The course ledger, wallet and invoice remain in INR. The quoted demo gateway charge below is in your selected currency.</p>
-                  </section>
+                  </section>}
                   {/* Itemized Price Ledger */}
                   <div className="space-y-2 pt-2 border-t border-[#faeae0] text-xs">
                     <div className="flex justify-between text-[#6d635c]">
@@ -750,7 +822,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                 {/* Trust Seals */}
                 <div className="pt-4 border-t border-[#faeae0] flex items-center justify-end text-[11px] text-[#6d635c]">
                   <span className="flex items-center gap-1 font-semibold text-[#6d635c]">
-                    <span>Local payment simulation</span>
+                    <span>{isRazorpay ? 'Payments processed by Razorpay' : 'Local payment simulation'}</span>
                   </span>
                 </div>
               </aside>
@@ -766,12 +838,12 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                       PAYMENT SELECTION
                     </span>
                     <h3 className="font-black text-xl text-[#1e1916] mt-0.5">
-                      Choose Your Payment Instrument
+                      {isRazorpay ? 'Pay Securely with Razorpay' : 'Choose Your Payment Instrument'}
                     </h3>
                   </div>
 
                   {/* Top Segmented Navigation Tabs */}
-                  <div className="grid grid-cols-4 gap-1.5 p-1 bg-[#fbf7f4] rounded-2xl border border-[#faeae0] text-xs font-bold">
+                  {!isRazorpay && <div className="grid grid-cols-4 gap-1.5 p-1 bg-[#fbf7f4] rounded-2xl border border-[#faeae0] text-xs font-bold">
                     <button
                       type="button"
                       onClick={() => setActiveTab('stripe')}
@@ -823,7 +895,25 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                       <span className="text-[14px]">🏦</span>
                       <span className="text-[11px]">NetBank</span>
                     </button>
-                  </div>
+                  </div>}
+
+                  {isRazorpay && (
+                    <div className="bg-[#fdfaf8] p-5 rounded-2xl border border-[#faeae0] flex flex-col gap-4">
+                      <p className="text-xs text-[#554a43]">
+                        Pay by UPI, card, net banking or wallet in Razorpay&apos;s window. Your payment details are never shared with Focotech.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleRazorpayPay}
+                        disabled={!orderData || loadingOrder || status === 'processing' || !policyAccepted}
+                        className="w-full py-3 rounded-2xl bg-[#c2410c] hover:bg-[#e5411d] text-white font-extrabold text-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">lock</span>
+                        <span>Pay ₹{currentPayable} with Razorpay</span>
+                      </button>
+                      {!policyAccepted && <p className="text-xs text-[#6d635c]">Accept the refund policy to continue.</p>}
+                    </div>
+                  )}
 
                   {/* Error Notification */}
                   {errorMessage && (
@@ -836,7 +926,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                   {/* ──────────────────────────────────────────────────────────
                       TAB 1: SIMULATED CHECKOUT
                       ────────────────────────────────────────────────────────── */}
-                  {activeTab === 'stripe' && (
+                  {!isRazorpay && activeTab === 'stripe' && (
                     <div className="bg-[#fdfaf8] p-5 rounded-2xl border border-[#faeae0] flex flex-col gap-4">
                       <div>
                         <label className="block text-[11px] font-bold text-[#554a43] uppercase tracking-wider mb-2">
@@ -886,7 +976,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                   {/* ──────────────────────────────────────────────────────────
                       TAB 2: DYNAMIC NPCI UPI QR CODE
                       ────────────────────────────────────────────────────────── */}
-                  {activeTab === 'upi_qr' && (
+                  {!isRazorpay && activeTab === 'upi_qr' && (
                     <div className="bg-[#fdfaf8] p-5 rounded-2xl border border-[#faeae0] text-center flex flex-col items-center gap-3">
                       {loadingOrder ? (
                         <div className="py-12 flex flex-col items-center gap-2">
@@ -951,7 +1041,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                   {/* ──────────────────────────────────────────────────────────
                       TAB 3: CREDIT / DEBIT CARD (STRIPE PAYMENTS DEMO STYLE)
                       ────────────────────────────────────────────────────────── */}
-                  {activeTab === 'card' && (
+                  {!isRazorpay && activeTab === 'card' && (
                     <div className="bg-[#fdfaf8] p-5 rounded-2xl border border-[#faeae0] flex flex-col gap-4">
                       {/* Single-line styled Stripe Elements Card container */}
                       <div className="flex flex-col gap-3">
@@ -1052,7 +1142,7 @@ function CheckoutContent({ course, onClose, onSuccess }) {
                   {/* ──────────────────────────────────────────────────────────
                       TAB 4: INDIAN NETBANKING GRID
                       ────────────────────────────────────────────────────────── */}
-                  {activeTab === 'netbanking' && (
+                  {!isRazorpay && activeTab === 'netbanking' && (
                     <div className="bg-[#fdfaf8] p-5 rounded-2xl border border-[#faeae0] flex flex-col gap-4">
                       <div>
                         <label className="block text-[11px] font-bold text-[#554a43] uppercase tracking-wider mb-2">

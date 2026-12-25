@@ -26,6 +26,7 @@ public class PaymentOrderResponse {
     private Integer courseId;
     private String courseTitle;
     private String keyId;
+    private String provider = "simulation";
     private String studentName;
     private String studentEmail;
     private BigDecimal discountAmount = BigDecimal.ZERO;
@@ -80,6 +81,9 @@ public class PaymentOrderResponse {
 
     public String getKeyId() { return keyId; }
     public void setKeyId(String keyId) { this.keyId = keyId; }
+
+    public String getProvider() { return provider; }
+    public void setProvider(String provider) { this.provider = provider; }
 
     public String getStudentName() { return studentName; }
     public void setStudentName(String studentName) { this.studentName = studentName; }

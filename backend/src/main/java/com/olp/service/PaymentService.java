@@ -113,6 +113,10 @@ public class PaymentService {
             }
         }
 
+        boolean live = gateway != null && gateway.isLive();
+        if (live && enrollmentRepository.existsByStudentIdAndCourseId(student.getId(), course.getId()))
+            throw new IllegalStateException("You are already enrolled in this course.");
+
         log.info("[Payment Gateway] Initializing checkout order for student '{}' on course '{}' (ID: {})",
                 student != null ? student.getEmail() : "demo", course.getTitle(), course.getId());
 
@@ -163,7 +167,11 @@ public class PaymentService {
 
         Map<String, Object> quoted = settlement == null
                 ? Map.of("providerCurrency", "INR", "providerAmount", finalPayable, "fxRoundingInr", BigDecimal.ZERO)
-                : settlement.quote(finalPayable, request.getSettlementCurrency());
+                : settlement.quote(finalPayable, live ? "INR" : request.getSettlementCurrency());
+        if (live) {
+            quoted = new java.util.LinkedHashMap<>(quoted);
+            quoted.put("mode", "razorpay");
+        }
         // Generate a unique order reference
         String orderId = gateway == null
                 ? "OLP-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase()
@@ -176,12 +184,12 @@ public class PaymentService {
         if (policies != null)
             policies.snapshot(orderId, course);
         if (request.getPolicyAcceptedVersion() != null) {
-            if (!CheckoutPolicy.VERSION.equals(request.getPolicyAcceptedVersion()))
+            if (!CheckoutPolicy.version(gateway).equals(request.getPolicyAcceptedVersion()))
                 throw new IllegalArgumentException("Review the current refund policy.");
             if (audit != null)
                 audit.record("accepted-policy-" + orderId, "order.policy.accepted",
                         Map.of("orderId", orderId, "studentId", student.getId(), "courseId", course.getId(),
-                                "policyVersion", CheckoutPolicy.VERSION, "policyText", CheckoutPolicy.TEXT));
+                                "policyVersion", CheckoutPolicy.version(gateway), "policyText", CheckoutPolicy.text(gateway)));
         }
 
         Payment payment = new Payment(orderId, student, course, finalPayable, currency);
@@ -240,8 +248,12 @@ public class PaymentService {
         response.setTaxRate(taxRate);
         response.setTotalAmount(total);
         response.setTaxAmount(total.subtract(total.divide(BigDecimal.ONE.add(taxRate), 2, RoundingMode.HALF_UP)));
-        response.setRefundPolicy(CheckoutPolicy.TEXT);
-        response.setRefundPolicyVersion(CheckoutPolicy.VERSION);
+        response.setRefundPolicy(CheckoutPolicy.text(gateway));
+        response.setRefundPolicyVersion(CheckoutPolicy.version(gateway));
+        if (live) {
+            response.setProvider("razorpay");
+            response.setKeyId(gateway.getKeyId());
+        }
         response.setRiskScore(payment.getRiskScore());
         response.setDiscountAmount(discountAmount);
         response.setCouponCode(couponCode);
@@ -292,6 +304,21 @@ public class PaymentService {
 
     @Transactional(noRollbackFor = com.olp.exception.PaymentOrderExpiredException.class)
     public PaymentTransactionResponse confirmPayment(String orderId, String paymentMethod) {
+        if (gateway != null && gateway.isLive())
+            throw new IllegalStateException("Orders are confirmed only after the payment provider verifies payment.");
+        return completeOrder(orderId, paymentMethod, null);
+    }
+
+    /**
+     * Settles an order whose captured payment the caller has already verified with the
+     * provider. Never expose this directly to client input.
+     */
+    @Transactional(noRollbackFor = com.olp.exception.PaymentOrderExpiredException.class)
+    public PaymentTransactionResponse confirmVerifiedPayment(String orderId, String providerPaymentId, String paymentMethod) {
+        return completeOrder(orderId, paymentMethod, providerPaymentId);
+    }
+
+    private PaymentTransactionResponse completeOrder(String orderId, String paymentMethod, String providerPaymentId) {
         Payment payment = paymentRepository.findByOrderIdForUpdate(orderId)
 
                 .orElseThrow(() -> new ResourceNotFoundException("Payment order not found: " + orderId));
@@ -343,7 +370,7 @@ public class PaymentService {
         long randomDigits = (long) (Math.random() * 900000000000L + 100000000000L);
         String transactionId = "TXN-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")) + "-"
                 + randomDigits;
-        payment.setPaymentId(transactionId);
+        payment.setPaymentId(providerPaymentId != null ? providerPaymentId : transactionId);
         payment.setPaymentMethod(resolvePaymentMethod(payment, paymentMethod));
 
         processSuccessfulSettlement(payment, payment.getStudent());
@@ -474,7 +501,7 @@ public class PaymentService {
             audit.record("enrollment-" + payment.getOrderId(), "enrollment.granted",
                     Map.of("orderId", payment.getOrderId(), "studentId", student.getId(), "courseId",
                             payment.getCourse().getId(), "confirmedPaymentId", payment.getPaymentId(), "policyVersion",
-                            CheckoutPolicy.VERSION));
+                            CheckoutPolicy.version(gateway)));
         // Record promotional coupon redemption if applicable
         if (payment.getCouponCode() != null && !payment.getCouponCode().isBlank()) {
             couponService.recordRedemption(payment.getCouponCode(), payment.getDiscountAmount(), payment.getOrderId(),

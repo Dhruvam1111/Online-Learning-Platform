@@ -7,6 +7,7 @@ import org.springframework.security.access.AccessDeniedException;
 import java.util.*;
 @Service
 public class PaymentEvidenceService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private PaymentGateway gateway;
     private final PaymentAuditService audit;
     private final PaymentRepository payments;
     public PaymentEvidenceService(PaymentAuditService audit,PaymentRepository payments){this.audit=audit;this.payments=payments;}
@@ -14,8 +15,8 @@ public class PaymentEvidenceService {
         if(user==null)throw new AccessDeniedException("Sign in to accept the checkout policy.");
         var payment=payments.findByOrderIdForUpdate(orderId).orElseThrow(() -> new IllegalArgumentException("Order not found."));
         if(!user.getId().equals(payment.getStudent().getId()))throw new AccessDeniedException("This order belongs to another student.");
-        if(!CheckoutPolicy.VERSION.equals(version))throw new IllegalArgumentException("Review the current refund policy before paying.");
-        audit.record("accepted-policy-"+orderId,"order.policy.accepted",Map.of("orderId",orderId,"studentId",user.getId(),"courseId",payment.getCourse().getId(),"policyVersion",version,"policyText",CheckoutPolicy.TEXT));
+        if(!CheckoutPolicy.version(gateway).equals(version))throw new IllegalArgumentException("Review the current refund policy before paying.");
+        audit.record("accepted-policy-"+orderId,"order.policy.accepted",Map.of("orderId",orderId,"studentId",user.getId(),"courseId",payment.getCourse().getId(),"policyVersion",version,"policyText",CheckoutPolicy.text(gateway)));
     }
     @Transactional(readOnly=true) public Map<String,Object> evidence(User admin,String orderId){
         if(admin==null || !"admin".equals(admin.getRole()))throw new AccessDeniedException("Administrator required.");

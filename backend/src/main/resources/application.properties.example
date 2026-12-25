@@ -85,6 +85,16 @@ app.supabase.publishable-key=${SUPABASE_PUBLISHABLE_KEY:}
 app.auth.cache-ttl-seconds=${AUTH_CACHE_TTL_SECONDS:180}
 app.auth.cache-max-capacity=${AUTH_CACHE_MAX_CAPACITY:10000}
 
+# Payments
+# simulation (default) never moves money. razorpay collects real payments with live keys (rzp_live_...),
+# or test payments with test keys (rzp_test_...), and requires all three values below.
+# Webhook URL: <PUBLIC_API_URL>/api/payments/webhook
+# Webhook events: payment.captured, order.paid, refund.failed, payment.dispute.created/won/lost
+payments.provider=${PAYMENTS_PROVIDER:simulation}
+payments.razorpay.key-id=${PAYMENTS_RAZORPAY_KEY_ID:}
+payments.razorpay.key-secret=${PAYMENTS_RAZORPAY_KEY_SECRET:}
+payments.razorpay.webhook-secret=${PAYMENTS_RAZORPAY_WEBHOOK_SECRET:}
+
 # Cloud Object Storage (Issue #277, FR-I13, FR-I14)
 # Provider options: local (default, filesystem with HMAC presigned simulation), s3 (AWS S3), r2 (Cloudflare R2)
 app.storage.provider=${STORAGE_PROVIDER:local}

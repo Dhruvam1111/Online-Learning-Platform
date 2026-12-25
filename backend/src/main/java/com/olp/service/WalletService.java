@@ -19,6 +19,7 @@ import java.util.List;
 public class WalletService {
 
     @org.springframework.beans.factory.annotation.Autowired private PaymentAuditService audit;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) private PaymentGateway gateway;
     private final WalletRepository walletRepository;
     private final WalletTransactionRepository transactionRepository;
 
@@ -87,6 +88,7 @@ public class WalletService {
     }
     @Transactional
     public java.util.Map<String,Object> topUp(User user, BigDecimal amount, String requestId, String outcome) {
+        if (gateway != null && gateway.isLive()) throw new IllegalStateException("Wallet top-ups are only available in the payment simulator.");
         if (user == null || !"student".equalsIgnoreCase(user.getRole())) throw new org.springframework.security.access.AccessDeniedException("Student account required.");
         if (amount == null || amount.signum() <= 0 || amount.compareTo(new BigDecimal("100000")) > 0 || amount.stripTrailingZeros().scale() > 2) throw new IllegalArgumentException("Top-up must be ₹0.01–₹100,000 in whole paisa.");
         if (requestId == null || !requestId.matches("[A-Za-z0-9_-]{1,60}") || outcome == null || !java.util.Set.of("success","failed","cancelled").contains(outcome)) throw new IllegalArgumentException("Valid request ID and simulation outcome required.");
