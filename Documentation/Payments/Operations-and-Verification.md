@@ -2,6 +2,19 @@
 
 This subsystem models payment processing. It does not transfer money, certify PCI compliance, or establish real-bank/RBI/GST compliance. Use demo payment methods only. Checkout settles in INR; FX values remain explicitly labelled display estimates.
 
+## Razorpay provider
+
+The simulator is the default. Set `PAYMENTS_PROVIDER=razorpay`, `PAYMENTS_RAZORPAY_KEY_ID`, `PAYMENTS_RAZORPAY_KEY_SECRET` and `PAYMENTS_RAZORPAY_WEBHOOK_SECRET` to collect payments through Razorpay. The backend refuses to start if a value is missing. Keys come only from the environment; use `rzp_test_` keys until a full payment and refund have been checked.
+
+In the Razorpay dashboard, add a webhook for `<PUBLIC_API_URL>/api/payments/webhook` with the same webhook secret and the events `payment.captured`, `order.paid`, `refund.failed`, `payment.dispute.created`, `payment.dispute.won` and `payment.dispute.lost`.
+
+- Enrollment requires a valid Razorpay signature and a captured INR payment, fetched from Razorpay, whose order and amount match. The browser callback and webhook are both idempotent.
+- A payment captured after the order closed is refunded automatically and grants no access.
+- Simulated confirmation, saved methods, wallet top-ups, demo QR codes, simulator events and simulated payouts are refused. Pay instructors outside the platform.
+- Wallet balances from simulated top-ups stay spendable. Use a database without simulated balances, or clear them, before accepting real money.
+- Refunds are recorded when Razorpay accepts them. A later `refund.failed` event is logged as an error and needs manual review.
+- Reconciliation compares orders with this platform's verified payment journal. Compare it with Razorpay settlement reports as well.
+
 ## Apply schema safely
 
 1. Review `db/migrations/20261110-payment-hardening.sql` with the team.

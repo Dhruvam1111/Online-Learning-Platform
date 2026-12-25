@@ -33,6 +33,7 @@ public class PaymentEventActions {
     @Transactional
     public Map<String,Object> requestRefund(User user, RefundRequest request) {
         if (user == null) throw new AccessDeniedException("Sign in to request a refund.");
+        if (gateway != null && gateway.isLive()) throw new IllegalStateException("Simulated refunds are disabled. Request the refund from your purchase history.");
         Payment p=payments.findByOrderIdForUpdate(request.getPaymentId()).orElseThrow(() -> new IllegalArgumentException("Order not found."));
         if (!"admin".equals(user.getRole()) && !p.getStudent().getId().equals(user.getId())) throw new AccessDeniedException("This purchase belongs to another account.");
         if (!"success".equals(p.getStatus()) || RefundPolicy.hasActiveRefund(refunds,p.getId())) throw new IllegalStateException("This purchase is not eligible for a new refund.");
@@ -111,7 +112,7 @@ public class PaymentEventActions {
             var capture=new LinkedHashMap<String,Object>(quote);capture.put("orderId",payment.getOrderId());capture.put("amount",payment.getAmount());capture.put("currency",payment.getCurrency());capture.put("status","success");
             audit.record("gateway-capture-"+payment.getOrderId(),"gateway.capture",capture);
             audit.record("gateway-refund-"+refundId,"gateway.refund",settlement==null?Map.of("orderId",payment.getOrderId(),"refundId",refundId,"amount",payment.getAmount(),"status","processed"):settlement.refundRecord(payment,refundId,payment.getAmount()));
-            audit.record("reversal-"+payment.getOrderId(),"gateway.reversal",Map.of("orderId",payment.getOrderId(),"refundId",refundId,"amount",payment.getAmount(),"mode","simulation"));
+            audit.record("reversal-"+payment.getOrderId(),"gateway.reversal",Map.of("orderId",payment.getOrderId(),"refundId",refundId,"amount",payment.getAmount(),"mode",gateway!=null && gateway.isLive()?"razorpay":"simulation"));
         }
     }
     public void payout(Payment p, int earningId, String state) {

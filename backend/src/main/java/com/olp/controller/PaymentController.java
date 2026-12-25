@@ -20,6 +20,9 @@ import java.util.Map;
 public class PaymentController {
 
     private final PaymentService paymentService;
+    /** Present only when payments.provider=razorpay. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.olp.service.RazorpayCheckoutService razorpay;
 
     public PaymentController(PaymentService paymentService) {
         this.paymentService = paymentService;
@@ -62,7 +65,7 @@ public class PaymentController {
     }
 
     /**
-     * Backward-compatible verification endpoint — delegates to confirmPayment.
+     * Verifies a Razorpay payment when that provider is enabled; otherwise confirms the simulated order.
      */
     @org.springframework.security.access.prepost.PreAuthorize("@paymentAccess.owns(authentication, #request['orderId'])")
     @PostMapping("/verify")
@@ -70,6 +73,8 @@ public class PaymentController {
             @AuthenticationPrincipal User currentUser,
             @RequestBody Map<String, Object> request) {
         String orderId = (String) request.get("orderId");
+        if (razorpay != null)
+            return ResponseEntity.ok(razorpay.verify(orderId, (String) request.get("paymentId"), (String) request.get("signature")));
         String method = (String) request.get("paymentMethod");
         PaymentTransactionResponse response = (method != null && !method.isBlank())
                 ? paymentService.confirmPayment(orderId, method)

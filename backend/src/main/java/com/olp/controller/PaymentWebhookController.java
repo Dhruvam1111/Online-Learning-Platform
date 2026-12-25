@@ -16,6 +16,9 @@ import java.util.Map;
 public class PaymentWebhookController {
 
     private final PaymentWebhookService webhookService;
+    /** Present only when payments.provider=razorpay. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.olp.service.RazorpayCheckoutService razorpay;
 
     public PaymentWebhookController(PaymentWebhookService webhookService) {
         this.webhookService = webhookService;
@@ -24,12 +27,19 @@ public class PaymentWebhookController {
     /**
      * Webhook ingestion endpoint. Validates cryptographic HMAC signature and dispatches events.
      */
+    public ResponseEntity<Map<String, Object>> handleWebhook(String rawPayload, String signatureHeader) {
+        return handleWebhook(rawPayload, signatureHeader, null);
+    }
+
     @PostMapping
     public ResponseEntity<Map<String, Object>> handleWebhook(
             @RequestBody String rawPayload,
-            @RequestHeader(value = "X-Razorpay-Signature", required = false) String signatureHeader) {
+            @RequestHeader(value = "X-Razorpay-Signature", required = false) String signatureHeader,
+            @RequestHeader(value = "X-Razorpay-Event-Id", required = false) String eventId) {
 
-        boolean processed = webhookService.processWebhook(rawPayload, signatureHeader);
+        boolean processed = razorpay != null
+                ? razorpay.processWebhook(rawPayload, signatureHeader, eventId)
+                : webhookService.processWebhook(rawPayload, signatureHeader);
 
         if (processed) {
             return ResponseEntity.ok(Map.of("status", "success", "message", "Webhook event processed"));

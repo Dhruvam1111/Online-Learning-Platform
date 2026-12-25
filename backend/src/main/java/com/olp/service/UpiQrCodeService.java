@@ -31,6 +31,8 @@ public class UpiQrCodeService {
     private static final String PAYEE_NAME = "Online Learning Platform";
 
     private final PaymentRepository paymentRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PaymentGateway gateway;
 
     @Value("${app.frontend-url:${FRONTEND_URL:http://localhost:3000}}")
     private String frontendUrl = "http://localhost:3000";
@@ -60,6 +62,8 @@ public class UpiQrCodeService {
      */
     @Transactional(readOnly = true)
     public UpiQrResponse generateUpiQr(String orderId) {
+        if (gateway != null && gateway.isLive())
+            throw new IllegalStateException("Demo QR codes are disabled. Pay through Razorpay Checkout.");
         Payment payment = paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment order not found: " + orderId));
 
